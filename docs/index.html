@@ -1,0 +1,1527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arachne 4.6.3 | Procedural Spider Webs &amp; GPU Tearing Solver for Blender 5.2 LTS</title>
+  <meta name="description" content="Technical manual and Cycles render contact sheet for Arachne, a zero-dependency Blender 5.2 LTS extension for Chaotic Cobwebs, Orb Webs, and Web Shots.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111214;
+      --surface: #17191c;
+      --surface-hover: #1e2126;
+      --rule: #272a30;
+      --rule-strong: #373c44;
+      --ink: #ebedf0;
+      --body: #c9cdd3;
+      --muted: #9398a0;
+      --accent: #8ab4f8;
+      --accent-hover: #adc9fb;
+      --pass: #86c99b;
+      --code-bg: #15171a;
+      --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      html { scroll-behavior: smooth; }
+    }
+
+    ::selection {
+      background: rgba(138, 180, 248, 0.28);
+      color: #ffffff;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--body);
+      caret-color: var(--accent);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Subtle darkroom scrollbars */
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: #343840 transparent;
+    }
+    ::-webkit-scrollbar { width: 9px; height: 9px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #343840; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #494f59; }
+
+    /* Focus rings */
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Links */
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 0.22em;
+      text-decoration-color: rgba(138, 180, 248, 0.45);
+    }
+    a:hover {
+      color: var(--accent-hover);
+      text-decoration-color: currentColor;
+    }
+
+    /* Skip link */
+    a.skip-link {
+      position: absolute;
+      left: 0.75rem;
+      top: -4rem;
+      z-index: 200;
+      padding: 0.65rem 1rem;
+      background: #ebedf0;
+      color: #111214;
+      font-weight: 600;
+      font-size: 0.9rem;
+      text-decoration: none;
+    }
+    a.skip-link:hover {
+      color: #111214;
+    }
+    a.skip-link:focus { top: 0.75rem; }
+
+    .ext-icon {
+      display: inline-block;
+      width: 0.78em;
+      height: 0.78em;
+      margin-left: 0.28em;
+      vertical-align: -0.05em;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Layout container */
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 1.5rem;
+    }
+
+    /* Top navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(17, 18, 20, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--rule);
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 1.5rem;
+      min-height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1.5rem;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.55rem;
+      min-height: 44px;
+      padding: 0.4rem 0;
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 0.98rem;
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .brand:hover { color: #ffffff; text-decoration: none; }
+    .brand-ver {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .nav-links::-webkit-scrollbar { display: none; }
+    .nav-links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 0.25rem;
+      color: var(--muted);
+      font-size: 0.9rem;
+      text-decoration: none;
+      white-space: nowrap;
+      border-bottom: 2px solid transparent;
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-links a[aria-current="location"] {
+      color: var(--ink);
+      border-bottom-color: var(--accent);
+    }
+
+    /* Anchor scroll offset */
+    main[id], section[id] {
+      scroll-margin-top: 4.5rem;
+    }
+
+    /* Typography */
+    h1, h2, h3 {
+      color: var(--ink);
+      font-weight: 600;
+      text-wrap: balance;
+    }
+    h1 {
+      font-size: clamp(2rem, 4.2vw, 2.85rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      margin: 0 0 0.85rem;
+    }
+    h2 {
+      font-size: 1.5rem;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      margin: 0 0 0.5rem;
+    }
+    h3 {
+      font-size: 1.08rem;
+      line-height: 1.35;
+      margin: 2.25rem 0 0.65rem;
+    }
+    p {
+      margin: 0 0 1rem;
+      max-width: 68ch;
+    }
+    strong { color: var(--ink); font-weight: 600; }
+
+    /* Masthead */
+    .masthead {
+      padding: 3.25rem 0 2.75rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .masthead-top {
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+      gap: 2.5rem;
+      align-items: end;
+      margin-bottom: 2rem;
+    }
+    .lead {
+      font-size: 1.06rem;
+      color: var(--body);
+      max-width: 60ch;
+      margin: 0 0 1.4rem;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem 1rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0.55rem 1.05rem;
+      font-size: 0.92rem;
+      font-weight: 500;
+      text-decoration: none;
+      border: 1px solid var(--rule-strong);
+      border-radius: 3px;
+      color: var(--ink);
+      background: transparent;
+      white-space: nowrap;
+    }
+    .btn:hover {
+      background: var(--surface-hover);
+      color: #ffffff;
+      text-decoration: none;
+    }
+    .btn-primary {
+      background: var(--ink);
+      color: #111214;
+      border-color: var(--ink);
+      font-weight: 600;
+    }
+    .btn-primary:hover {
+      background: #ffffff;
+      color: #111214;
+    }
+
+    /* Quiet spec key-value list in masthead right column */
+    .meta-list {
+      margin: 0;
+      padding: 0;
+      border-top: 1px solid var(--rule);
+      font-size: 0.88rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.48rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .meta-row dt {
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .meta-row dd {
+      margin: 0;
+      color: var(--ink);
+      text-align: right;
+      font-family: var(--mono);
+      font-size: 0.83rem;
+    }
+
+    /* Sections */
+    section {
+      padding: 3.5rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    section:last-of-type { border-bottom: none; }
+    .section-intro {
+      color: var(--muted);
+      margin: 0 0 2rem;
+      max-width: 68ch;
+    }
+
+    /* Darkroom Contact-Sheet Plates */
+    figure.plate {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .plate-btn {
+      position: relative;
+      display: block;
+      width: 100%;
+      padding: 0;
+      margin: 0;
+      border: 1px solid var(--rule);
+      background: #050506;
+      cursor: zoom-in;
+      overflow: hidden;
+      text-align: left;
+      transition: border-color 0.15s ease;
+    }
+    .plate-btn:hover,
+    .plate-btn:focus-visible {
+      border-color: var(--accent);
+    }
+    .plate-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    .plate-btn img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .plate-cue {
+      position: absolute;
+      right: 0.65rem;
+      bottom: 0.65rem;
+      padding: 0.25rem 0.55rem;
+      background: rgba(17, 18, 20, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+    }
+    .plate-btn:hover .plate-cue,
+    .plate-btn:focus-visible .plate-cue {
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    figure.plate figcaption {
+      padding: 0.75rem 0 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+      line-height: 1.55;
+      max-width: 72ch;
+    }
+    .plate-title {
+      display: block;
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 0.92rem;
+      margin-bottom: 0.18rem;
+    }
+    .plate-num {
+      font-family: var(--mono);
+      font-weight: 400;
+      color: var(--muted);
+      margin-right: 0.45rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Plate grids */
+    .plate-feature {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.75fr);
+      gap: 2rem;
+      align-items: start;
+      margin-bottom: 2.5rem;
+    }
+    .plate-notes {
+      border-top: 1px solid var(--rule);
+      padding-top: 1rem;
+      font-size: 0.92rem;
+    }
+    .plate-notes h3 {
+      margin: 0 0 0.5rem;
+      font-size: 1rem;
+    }
+    .plate-pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.75rem;
+    }
+
+    /* Annotated 2x3 Physics Weight Matrix */
+    .matrix-frame {
+      margin: 0 0 2rem;
+    }
+    .matrix-cols {
+      display: grid;
+      grid-template-columns: 7.5rem repeat(3, minmax(0, 1fr));
+      gap: 0;
+      border-bottom: 1px solid var(--rule);
+      padding-bottom: 0.45rem;
+      margin-bottom: 0.55rem;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+    }
+    .matrix-cols span:first-child { text-align: left; }
+    .matrix-body {
+      display: grid;
+      grid-template-columns: 7.5rem minmax(0, 1fr);
+      gap: 0.75rem;
+      align-items: stretch;
+    }
+    .matrix-rows {
+      display: grid;
+      grid-template-rows: 1fr 1fr;
+      gap: 0.5rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .matrix-row-label {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding-right: 0.5rem;
+      border-right: 1px solid var(--rule);
+      line-height: 1.35;
+    }
+    .matrix-row-label strong {
+      font-size: 0.85rem;
+      color: var(--ink);
+    }
+    .matrix-row-label span {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    /* Editorial numbered procedure (no SaaS step cards) */
+    ol.procedure {
+      list-style: none;
+      margin: 0 0 1.75rem;
+      padding: 0;
+      border-top: 1px solid var(--rule);
+    }
+    ol.procedure li {
+      display: grid;
+      grid-template-columns: 3.25rem minmax(11rem, 15rem) minmax(0, 1fr);
+      gap: 1rem 1.5rem;
+      padding: 1.15rem 0;
+      border-bottom: 1px solid var(--rule);
+      align-items: baseline;
+    }
+    .proc-idx {
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .proc-title {
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 0.98rem;
+    }
+    .proc-desc {
+      margin: 0;
+      font-size: 0.94rem;
+      max-width: 62ch;
+    }
+
+    /* Editorial note callout */
+    .note {
+      border-left: 2px solid var(--accent);
+      background: var(--surface);
+      padding: 1rem 1.25rem;
+      margin: 1.5rem 0 0;
+      font-size: 0.93rem;
+      max-width: 72ch;
+    }
+    .note p { margin: 0; max-width: none; }
+
+    /* Two-column technical layout */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 2.5rem;
+      align-items: start;
+    }
+    .two-col h3:first-child { margin-top: 0; }
+
+    /* Clean hairline tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 1rem 0 2rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      border-top: 1px solid var(--rule-strong);
+      border-bottom: 1px solid var(--rule-strong);
+      font-size: 0.92rem;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.78rem 1rem 0.78rem 0;
+      border-bottom: 1px solid var(--rule);
+      vertical-align: top;
+    }
+    th:last-child, td:last-child { padding-right: 0; }
+    tbody tr:last-child td { border-bottom: none; }
+    th {
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      border-bottom: 1px solid var(--rule-strong);
+    }
+    td:first-child {
+      color: var(--ink);
+      font-weight: 600;
+      width: 24%;
+      min-width: 10.5rem;
+    }
+    .status-pass {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--pass);
+      white-space: nowrap;
+    }
+
+    /* Code & copyable command block */
+    code {
+      font-family: var(--mono);
+      font-size: 0.85em;
+      background: var(--code-bg);
+      border: 1px solid var(--rule);
+      padding: 0.08rem 0.32rem;
+      border-radius: 2px;
+      color: var(--ink);
+    }
+    .code-block {
+      border: 1px solid var(--rule);
+      background: var(--code-bg);
+      margin: 1rem 0 1.75rem;
+      max-width: 44rem;
+    }
+    .code-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      padding: 0.45rem 0.85rem;
+      border-bottom: 1px solid var(--rule);
+      background: var(--surface);
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 0.25rem 0.7rem;
+      background: transparent;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: var(--surface-hover); }
+    pre {
+      margin: 0;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.86rem;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+
+    ul.clean {
+      margin: 0.4rem 0 1.1rem;
+      padding-left: 1.2rem;
+      max-width: 66ch;
+    }
+    ul.clean li { margin-bottom: 0.55rem; }
+
+    /* Progressive disclosure for TD attribute names */
+    details.tech-ref {
+      margin: 1.25rem 0 0;
+      border-top: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
+    }
+    details.tech-ref summary {
+      cursor: pointer;
+      padding: 0.85rem 0;
+      color: var(--ink);
+      font-weight: 500;
+      font-size: 0.93rem;
+      list-style-position: inside;
+    }
+    details.tech-ref summary:hover { color: var(--accent); }
+    .tech-ref-body {
+      padding: 0 0 1rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    /* Closing action strip */
+    .closing-bar {
+      padding: 2.5rem 0;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1.25rem;
+    }
+    .closing-bar h2 {
+      font-size: 1.2rem;
+      margin: 0 0 0.25rem;
+    }
+    .closing-bar p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    footer {
+      padding: 1.75rem 0 2.75rem;
+      border-top: 1px solid var(--rule);
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem 1.5rem;
+    }
+
+    /* Lookdev Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(7, 8, 9, 0.96);
+      display: none;
+      flex-direction: column;
+      padding: 1.25rem 1.5rem;
+      overscroll-behavior: contain;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      padding-bottom: 0.85rem;
+      border-bottom: 1px solid var(--rule);
+      flex-shrink: 0;
+    }
+    .lightbox-counter {
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .lightbox-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .lb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0 0.85rem;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule-strong);
+      border-radius: 3px;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .lb-btn:hover { background: var(--surface-hover); }
+    .lb-btn[aria-pressed="true"] {
+      background: var(--ink);
+      color: #111214;
+      border-color: var(--ink);
+    }
+
+    .lightbox-stage {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 1rem 0;
+    }
+    .lightbox-stage img {
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      border: 1px solid var(--rule);
+      background: #000;
+    }
+    .lightbox.actual-size .lightbox-stage {
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    .lightbox.actual-size .lightbox-stage img {
+      max-width: none;
+      max-height: none;
+      margin: auto;
+    }
+
+    .lightbox-foot {
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--rule);
+      font-size: 0.9rem;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .lightbox-foot strong {
+      color: var(--ink);
+      margin-right: 0.45rem;
+    }
+
+    /* Responsive */
+    @media (max-width: 900px) {
+      .masthead-top,
+      .plate-feature,
+      .plate-pair,
+      .two-col {
+        grid-template-columns: 1fr;
+      }
+      ol.procedure li {
+        grid-template-columns: 2.5rem minmax(0, 1fr);
+      }
+      .proc-desc {
+        grid-column: 2;
+      }
+    }
+
+    @media (max-width: 720px) {
+      td:first-child {
+        width: auto;
+        min-width: 7.5rem;
+      }
+      .matrix-cols {
+        grid-template-columns: 5.25rem repeat(3, minmax(0, 1fr));
+        font-size: 0.72rem;
+      }
+      .matrix-body {
+        grid-template-columns: 5.25rem minmax(0, 1fr);
+        gap: 0.5rem;
+      }
+      .matrix-row-label strong { font-size: 0.78rem; }
+      .matrix-row-label span { font-size: 0.68rem; }
+    }
+
+    @media (max-width: 560px) {
+      .wrap, .topbar-inner { padding-left: 1rem; padding-right: 1rem; }
+      .topbar-inner { gap: 0.85rem; }
+      .nav-links {
+        gap: 0.85rem;
+        padding-right: 1rem;
+        -webkit-mask-image: linear-gradient(to right, #000 86%, transparent);
+        mask-image: linear-gradient(to right, #000 86%, transparent);
+      }
+      th, td {
+        padding: 0.65rem 0.55rem 0.65rem 0;
+        font-size: 0.84rem;
+      }
+      td:first-child { min-width: 5.25rem; }
+      .masthead { padding: 2rem 0 2rem; }
+      section { padding: 2.5rem 0; }
+      .lightbox { padding: 0.75rem; }
+      .lightbox-top { flex-wrap: wrap; }
+      .lb-btn { padding: 0 0.65rem; font-size: 0.78rem; }
+      .matrix-cols {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .matrix-cols span:first-child { display: none; }
+      .matrix-body { grid-template-columns: 1fr; }
+      .matrix-rows {
+        grid-template-rows: auto;
+        grid-template-columns: 1fr 1fr;
+        border-right: none;
+        padding-bottom: 0.35rem;
+      }
+      .matrix-row-label {
+        border-right: none;
+        border-left: 2px solid var(--rule-strong);
+        padding: 0 0 0 0.55rem;
+      }
+      .matrix-row-label strong::before {
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        font-weight: 400;
+        color: var(--muted);
+        margin-right: 0.35rem;
+      }
+      .matrix-row-label:first-child strong::before { content: "TOP:"; }
+      .matrix-row-label:last-child strong::before { content: "BTM:"; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#top">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <span>Arachne</span>
+        <span class="brand-ver">4.6.3</span>
+      </a>
+      <nav class="nav-links" aria-label="Documentation sections">
+        <a href="#gallery">Plates</a>
+        <a href="#quickstart">Install</a>
+        <a href="#web-types">Generators</a>
+        <a href="#physics-shaders">Physics &amp; Shaders</a>
+        <a href="#verification">Verification</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <div class="wrap">
+      <!-- Editorial Masthead & Lead Contact Plate -->
+      <section class="masthead">
+        <div class="masthead-top">
+          <div>
+            <h1>Procedural spider webs with real weight for Blender 5.2 LTS.</h1>
+            <p class="lead">
+              Generate tensioned Chaotic Cobwebs, anatomical Orb Webs, and animated Web Shots with zero external Python packages. Simulate gravity, curl wind, dust inertia, and tearing on native OpenGL or Vulkan compute shaders, then render micron-scale silk in Cycles or EEVEE.
+            </p>
+            <div class="actions">
+              <a class="btn btn-primary" href="https://github.com/alanmsyarif/procedural-cobwebs-generator/releases/latest">
+                Download arachne-4.6.3.zip<svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+              </a>
+              <a class="btn" href="#quickstart">Install Guide</a>
+              <a class="btn" href="https://github.com/alanmsyarif/procedural-cobwebs-generator">
+                GitHub<svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+              </a>
+            </div>
+          </div>
+
+          <dl class="meta-list" aria-label="Technical specifications">
+            <div class="meta-row"><dt>Blender</dt><dd>5.2+ LTS</dd></div>
+            <div class="meta-row"><dt>GPU Backends</dt><dd>OpenGL &amp; Vulkan</dd></div>
+            <div class="meta-row"><dt>Python Dependencies</dt><dd>None (pure Blender)</dd></div>
+            <div class="meta-row"><dt>Cycles Energy Check</dt><dd>1.0039 linear max</dd></div>
+            <div class="meta-row"><dt>License</dt><dd>GPL-3.0-or-later</dd></div>
+          </dl>
+        </div>
+
+        <figure class="plate">
+          <button class="plate-btn" type="button" data-plate="0" aria-label="Inspect Plate 01 Grazing Backlight on Timber Rafters at full resolution">
+            <img src="images/photo_attic_backlight.png" width="896" height="560" fetchpriority="high" alt="Backlit aged timber rafters spanned by tensioned Chaotic Cobweb lacework, gossamer tulle pockets, and emergent draped lower hammocks rendered in Blender 5.2 Cycles">
+            <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+          </button>
+          <figcaption>
+            <span class="plate-title"><span class="plate-num">01</span>Chaotic Cobweb: Grazing Backlight (Timber Rafters)</span>
+            Unedited Blender 5.2 LTS Cycles (AgX) render after 22 frames of live GPU XPBD settling. Tensioned interconnected skeleton, localized FDM-relaxed tulle-lace sheet pockets, and emergent draped lower hammock under warm directional rim light.
+          </figcaption>
+        </figure>
+      </section>
+
+      <!-- Cycles Contact Sheet -->
+      <section id="gallery">
+        <h2>Cycles Contact Sheet</h2>
+        <p class="section-intro">
+          Every plate below is an unedited Blender 5.2 LTS Cycles (AgX) render generated directly by Arachne with zero external geometry cards, texture libraries, or hand-sculpted fixes. Select any plate to step through the full set or toggle 1:1 native pixel inspection.
+        </p>
+
+        <div class="plate-feature">
+          <figure class="plate">
+            <button class="plate-btn" type="button" data-plate="1" aria-label="Inspect Plate 02 Directional Daylight Front-Lit Cobweb at full resolution">
+              <img src="images/photo_attic_frontlight.png" width="896" height="560" loading="lazy" decoding="async" alt="Directional daylight front-lit attic timber beams showing matte grey dusty cobweb lacework">
+              <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+            </button>
+            <figcaption>
+              <span class="plate-title"><span class="plate-num">02</span>Chaotic Cobweb: Directional Daylight (Front-Lit)</span>
+              Matched camera to Plate 01 under front-lit daylight. Matte dusty silk and sheltered-corner BVH settling dust stay legible across shadowed cavities without specular glare or wireframe stiffness.
+            </figcaption>
+          </figure>
+
+          <div class="plate-notes">
+            <h3>Why both lighting angles matter</h3>
+            <p>
+              Grazing backlight hides weak shaders by turning every strand into a bright rim silhouette. Front-lit daylight exposes fake specular sheen, floating dust particles, and uniform sag immediately.
+            </p>
+            <p>
+              Arachne balances a strictly energy-conserving silk fiber shader with matte attic dust and zero-jitter corner settling so the same mesh holds up under both regimes.
+            </p>
+          </div>
+        </div>
+
+        <h3>5 cm Macro: Silk Surface &amp; Tulle-Lace Pockets</h3>
+        <div class="plate-pair">
+          <figure class="plate">
+            <button class="plate-btn" type="button" data-plate="2" aria-label="Inspect Plate 03 5 cm Macro Silk and Frosted Micro-Dust at full resolution">
+              <img src="images/photo_macro_garland.png" width="896" height="560" loading="lazy" decoding="async" alt="5 cm macro view of criss-crossing hairline spider silk studded with tiny angular frosted dust motes">
+              <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+            </button>
+            <figcaption>
+              <span class="plate-title"><span class="plate-num">03</span>5 cm Macro: Silk &amp; Frosted Micro-Dust</span>
+              Taut hairline silk segments with pyriform junction flare, trapped junction micro-clots, and flat-shaded angular frosted dust motes seated directly on the thread.
+            </figcaption>
+          </figure>
+
+          <figure class="plate">
+            <button class="plate-btn" type="button" data-plate="3" aria-label="Inspect Plate 04 5 cm Macro Tulle-Lace Sheet Pocket at full resolution">
+              <img src="images/photo_macro_pocket.png" width="896" height="560" loading="lazy" decoding="async" alt="5 cm macro close-up on an FDM-relaxed tulle-lace cobweb sheet pocket anchored over dark timber">
+              <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+            </button>
+            <figcaption>
+              <span class="plate-title"><span class="plate-num">04</span>5 cm Macro: Tulle-Lace Sheet Pocket</span>
+              Multi-scale irregular spider-spun polygonal netting relaxed via local Force Density equilibrium with organic tear holes and zero floating corner motes.
+            </figcaption>
+          </figure>
+        </div>
+
+        <h3>Orb Web: Full Frame &amp; 1:1 Macro</h3>
+        <div class="plate-pair">
+          <figure class="plate">
+            <button class="plate-btn" type="button" data-plate="4" aria-label="Inspect Plate 05 Orb Web Full Frame Backlight at full resolution">
+              <img src="images/photo_orb_backlight.png" width="800" height="600" loading="lazy" decoding="async" alt="Backlit Orb Web against dark garden bokeh showing eccentric organic hub, free zone, and crisp radial-cusped capture spiral scallops">
+              <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+            </button>
+            <figcaption>
+              <span class="plate-title"><span class="plate-num">05</span>Orb Web Backlight (Full Frame)</span>
+              Three-zone <em>Araneidae</em> anatomy: asymmetric inner hub lacework, radial-only free zone, concave FDM outer frame, and crisp <code>BEZIER VECTOR</code> cusps at every radial spoke.
+            </figcaption>
+          </figure>
+
+          <figure class="plate">
+            <button class="plate-btn" type="button" data-plate="5" aria-label="Inspect Plate 06 Orb Web 1:1 Macro Glue Pearls at full resolution">
+              <img src="images/photo_orb_macro.png" width="800" height="600" loading="lazy" decoding="async" alt="1:1 macro of a dry radial spoke crossed by a curved capture spiral beaded with polydisperse crystal droplets">
+              <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+            </button>
+            <figcaption>
+              <span class="plate-title"><span class="plate-num">06</span>Orb Web 1:1 Macro (Plateau-Rayleigh Pearls)</span>
+              Dry radial dragline crossed by a downward-sagged capture spiral carrying polydisperse, gravity-eccentric refractive glycoprotein droplets (IOR 1.38).
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- Install & Quick Start -->
+      <section id="quickstart">
+        <h2>Install &amp; Quick Start</h2>
+        <p class="section-intro">
+          Arachne installs as a self-contained Blender 5.2+ extension (~170 KB archive, zero third-party Python packages, clean uninstall from Preferences). All controls live in <strong>3D View &rarr; Sidebar (N) &rarr; Arachne</strong>.
+        </p>
+
+        <ol class="procedure">
+          <li>
+            <span class="proc-idx">1</span>
+            <span class="proc-title">Install extension archive</span>
+            <p class="proc-desc">
+              Download <a href="https://github.com/alanmsyarif/procedural-cobwebs-generator/releases/latest"><code>arachne-4.6.3.zip</code><svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>, then open <strong>Edit &rarr; Preferences &rarr; Get Extensions</strong> (or Add-ons) &rarr; <strong>Install from Disk</strong> and select the zip.
+            </p>
+          </li>
+          <li>
+            <span class="proc-idx">2</span>
+            <span class="proc-title">Spin base web geometry</span>
+            <p class="proc-desc">
+              Select target meshes (required for Chaotic Cobweb, optional collider for Orb Web), choose a mode in the <strong>Arachne</strong> sidebar tab, and click <strong>Generate Web</strong>.
+            </p>
+          </li>
+          <li>
+            <span class="proc-idx">3</span>
+            <span class="proc-title">Attach GPU solver &amp; Strandify</span>
+            <p class="proc-desc">
+              Click <strong>Add GPU Solver</strong>, then <strong>Add Strandify</strong>. OpenGL and Vulkan compute backends auto-select with identical behavior. Rewind to <strong>Frame 1</strong> and press <strong>Space</strong> to preview wind, weight, and tearing live.
+            </p>
+          </li>
+          <li>
+            <span class="proc-idx">4</span>
+            <span class="proc-title">Bake before final render</span>
+            <p class="proc-desc">
+              Before rendering in Cycles/EEVEE or exporting to Alembic/USD, click <strong>Bake Web for Render</strong> so animation replays safely on Blender's render thread. Use <strong>Free Bake</strong> at any time to return to live simulation.
+            </p>
+          </li>
+        </ol>
+
+        <div class="note">
+          <p>
+            <strong>Live Update &amp; Solver Lock:</strong> Live Update stays on by default so moving anchor meshes or dragging sliders rebuilds the web interactively. Once the GPU solver is active, Live Update stands down so it cannot wipe your simulation. Hide the <code>Arachne GPU Apply</code> modifier in the viewport whenever you want to regenerate live, then unhide it to resume.
+          </p>
+        </div>
+      </section>
+
+      <!-- Generators & Parameters -->
+      <section id="web-types">
+        <h2>Generators &amp; Parameters</h2>
+        <p class="section-intro">
+          Three generators share the same GPU XPBD physics solver and Strandify micro-geometry stack.
+        </p>
+
+        <h3>1. Chaotic Cobweb (<em>Theridiidae</em> 3D Tangle)</h3>
+        <p>
+          Spins tensioned 3D webbing between selected scene meshes using crevice-weighted frame cables, valence-capped spider edge-walking, vertical breakaway <strong>Gumfoot Lines</strong>, localized micro-lacework, and up to 5 FDM-relaxed gossamer <strong>tulle-lace sheet pockets</strong>. Gravity drape emerges from weighted Force Density equilibrium and localized aging anchor detachment rather than uniform per-edge parabolas.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Parameter</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Age / Weathering</td>
+                <td><code>0.0</code> produces a fresh taut cobweb with minimal dust; <code>1.0</code> builds an aged attic cobweb with BVH downward-settling dust (up to 7.5x vertex inertial mass), 5 tulle-lace pockets, localized anchor detachment drape, and sparse fresh repair lines.</td>
+              </tr>
+              <tr>
+                <td>Bridge Bias</td>
+                <td><code>0.0</code> hugs tight interior beam corners and crevices; <code>1.0</code> stretches long structural guy-lines across open spans between separate objects.</td>
+              </tr>
+              <tr>
+                <td>Spread &amp; Clumping</td>
+                <td>Spread balances local clustering against even volume fill; Clumping draws simulated spiders toward shared attractors for dense corner knots and clean negative space.</td>
+              </tr>
+              <tr>
+                <td>Gumfoot Lines</td>
+                <td>Pre-tensioned vertical trap threads anchored to surfaces below with weak breakaway basal pins that pop loose before structural frame cables tear.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. Orb Web (<em>Araneidae</em> Radial &amp; Spiral)</h3>
+        <p>
+          Uses the same Force Density Method static form-finder and edge-colored XPBD solver as Chaotic Cobweb: eccentric upper hub (<code>+7.6% R</code>), asymmetric open inner hub lacework, clear radial-only free zone, concave scalloped outer frame cables, and strictly downward gravity-sagged capture spirals carrying polydisperse Plateau-Rayleigh glue pearls.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Parameter</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Radial Spokes &amp; Spiral Turns</td>
+                <td>Sets structural spoke count and sticky capture-spiral density while preserving the open free zone and asymmetric hub offset.</td>
+              </tr>
+              <tr>
+                <td>Radial / Spiral Stiffness</td>
+                <td>Maintains a <code>17.5x</code> stiffness contrast between dry taut radial draglines and compliant sticky capture spirals so spirals scallop cleanly between spokes.</td>
+              </tr>
+              <tr>
+                <td>Glue Pearls</td>
+                <td>Restricts polydisperse refractive glycoprotein droplets (<code>2.2x..8.8x</code> strand radius, eccentric downward hang) strictly to capture spirals, leaving radials and frame cables dry.</td>
+              </tr>
+              <tr>
+                <td>Optional Collider Attachment</td>
+                <td>Snaps outer frame anchors onto nearby selected meshes or spans open air cleanly with pinned corner anchors.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>3. Web Shot (Animated Multi-Burst Projectiles)</h3>
+        <p>
+          Fires bundled silk volleys from an animated <strong>Emitter</strong> (or the 3D cursor) toward an <strong>Aim Target</strong> or <strong>Aim Collection</strong> (one target per burst). Because Web Shot is an animated projectile workflow rather than a static lookdev plate, verify timing directly in viewport playback or via <code>test_shot.py</code>.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Parameter</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Emitter &amp; Aim Target / Collection</td>
+                <td>Evaluates animated emitter and target transforms cleanly off the depsgraph per volley frame, stepping through collection objects one target per burst.</td>
+              </tr>
+              <tr>
+                <td>Burst Timing &amp; Flight Freeze</td>
+                <td>Holds unfired strand vertices frozen at the emitter until the advancing projectile tip reaches them, then releases them directly into the GPU XPBD solver.</td>
+              </tr>
+              <tr>
+                <td>Web Pulls Collider</td>
+                <td>Feeds live web tension back into Blender's Bullet rigid-body simulation so anchored objects react to taut shot lines.</td>
+              </tr>
+              <tr>
+                <td>Synth Web Cure Shader</td>
+                <td>Optional shear-thinning synthetic silk material timed by flight release so fresh volleys cure visually from glossy liquid to matte fiber.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- GPU Physics, Baking & Strandify Shaders -->
+      <section id="physics-shaders">
+        <h2>Real Weight, GPU Physics &amp; Silk Optics</h2>
+        <p class="section-intro">
+          Built on Blender's native <code>gpu</code> compute module with identical behavior on OpenGL and Vulkan (all 10 GLSL kernels fit inside the 8-image and 8-<code>vec4</code> push-constant hardware budget).
+        </p>
+
+        <figure class="plate matrix-frame">
+          <div class="matrix-cols" aria-hidden="true">
+            <span>Condition</span>
+            <span>Frame 1</span>
+            <span>Frame 12</span>
+            <span>Frame 24</span>
+          </div>
+          <div class="matrix-body">
+            <div class="matrix-rows" aria-hidden="true">
+              <div class="matrix-row-label">
+                <strong>Fresh Taut</strong>
+                <span>age = 0.05</span>
+              </div>
+              <div class="matrix-row-label">
+                <strong>Aged Heavy</strong>
+                <span>age = 0.90</span>
+              </div>
+            </div>
+            <button class="plate-btn" type="button" data-plate="6" aria-label="Inspect Plate 07 Dynamic Real-Weight Proof Matrix across Frames 1, 12, and 24 at full resolution">
+              <img src="images/photo_weight_motion_strip.png" width="1152" height="512" loading="lazy" decoding="async" alt="2x3 live GPU XPBD comparison strip showing Fresh Taut Cobweb on top row versus Aged Heavy Cobweb on bottom row across frames 1, 12, and 24 under identical breeze">
+              <span class="plate-cue" aria-hidden="true">Inspect 1:1</span>
+            </button>
+          </div>
+          <figcaption>
+            <span class="plate-title"><span class="plate-num">07</span>Dynamic Real-Weight Proof (Frames 1, 12, 24 under identical breeze)</span>
+            Top row: Fresh Clean Cobweb (<code>age = 0.05</code>) remains sparse and taut. Bottom row: Aged Heavy Cobweb (<code>age = 0.90</code>) carries BVH-settled dust mass (up to 7.5x inertia), localized tulle-lace pockets, and emergent hammock sag billowing as one unified spiderweb membrane.
+          </figcaption>
+        </figure>
+
+        <div class="two-col">
+          <div>
+            <h3>Physical Mechanics</h3>
+            <ul class="clean">
+              <li><strong>Edge-Colored Gauss-Seidel XPBD:</strong> Unilateral tension-only silk constraints (threads pull, never push) with per-edge compliance, nonlinear J-curve yield, plastic creep, and viscoelastic snap-recoil hysteresis (89.4% recoil energy dissipated without ringing).</li>
+              <li><strong>Heterogeneous Dust Mass-Loading:</strong> Settled attic dust couples directly into vertex inertial mass (up to 7.5x heavier) and aerodynamic drag (<code>+65%</code>), producing 1.65x deeper static sag and 3x slower oscillation on dusty bellies.</li>
+              <li><strong>Divergence-Free 3D Curl Wind:</strong> Exact analytic gradient curl of 3D quintic-Hermite FBM noise drives coherent travelling eddies with exponentially integrated 2:1 anisotropic slender-body Stokes drag.</li>
+              <li><strong>Collision &amp; Two-Way Pull:</strong> Fast bounding-sphere collision or baked 3D Mesh SDF (single object or merged collection), tunable stickiness, moving-collider anchor tracking, and rigid-body pull coupling.</li>
+            </ul>
+          </div>
+
+          <div>
+            <h3>Baking, Unbaking &amp; Export</h3>
+            <p>
+              Live frame-change handlers only run during viewport playback. Clicking <strong>Bake Web for Render</strong> steps the scene range once, writes simulated positions and tension into a loose-vertex cache mesh datablock inside the <code>.blend</code>, and switches the apply modifier to <code>Arachne GPU Apply Bake</code>.
+            </p>
+            <ul class="clean">
+              <li><strong>Render-thread safe:</strong> Zero crashes on Cycles or EEVEE render threads and render farms.</li>
+              <li><strong>Alembic &amp; USD ready:</strong> Exporters evaluate Geometry Nodes cleanly on every frame.</li>
+              <li><strong>Compact cache footprint:</strong> ~<code>frames x vertices x 16</code> bytes (~0.2 MB for a 1000-vertex web over 12 frames); torn threads store only one break frame per edge.</li>
+              <li><strong>Iterating after bake (Free Bake):</strong> Click <strong>Free Bake</strong> in the Arachne panel to discard the cache datablock and switch immediately back to live GPU simulation after director notes.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3>Strandify Micro-Geometry (v35) &amp; Silk Optics (v21)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Layer</th>
+                <th>Implementation Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Bezier Junction Cusps</td>
+                <td>Converts edges to <code>BEZIER</code> splines with <code>AUTO</code> smooth interior handles and <code>VECTOR</code> handles on degree &ge; 3 junctions, giving crisp <code>U U U U</code> catenary scallops on Orb Webs and angular spider-glued cobweb nodes.</td>
+              </tr>
+              <tr>
+                <td>Sub-Pixel Coverage</td>
+                <td><code>32 &mu;m</code> base strand radius with active-camera minimum clamping (<code>0.00008 * d_cam</code>) and optical coverage attenuation conserving thin-strand brightness from 5 cm macro out to 6 m+.</td>
+              </tr>
+              <tr>
+                <td>Frosted Dust &amp; Junction Clots</td>
+                <td>Flat-shaded angular micro-dust crumbs hugging dusty strands (<code>Length = 3.4 mm</code>, jitter gated to zero at corners so zero motes float) plus trapped micro-clots and dark organic detritus seated directly in aged interior junctions.</td>
+              </tr>
+              <tr>
+                <td>Orb Glue Pearls</td>
+                <td>Polydisperse noise-clustered refractive droplets (<code>2.2x..8.8x</code> strand radius, spindle-to-plump meniscus aspect, eccentric downward hang) isolated strictly to Orb capture spirals.</td>
+              </tr>
+              <tr>
+                <td>Silk Shader (v21)</td>
+                <td>Strictly energy-conserving Cycles &amp; EEVEE fiber shader (Chiang <code>Principled Hair BSDF</code> for Curves, Fresnel Refraction/Translucent/Glossy for smooth Mesh tubes, zero <code>AddShader</code>). Layers 2-scale mottled matte attic dust with Voronoi+Noise micro-powder bump, cool-to-warm birefringent diffraction, and whisper-soft shadow rays.</td>
+              </tr>
+              <tr>
+                <td>Synth Web, Tension &amp; Dew</td>
+                <td>Optional <strong>Synth Web</strong> shear-thinning cure shader for Web Shot, <strong>Show Tension</strong> strain heatmap, and opt-in simulated dripping <strong>Dew</strong> droplets.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <details class="tech-ref">
+          <summary>Technical TD Reference: Mesh &amp; Geometry Nodes Attribute Names</summary>
+          <div class="tech-ref-body">
+            <ul class="clean">
+              <li><code>swf_dust_load</code> (float, vertex): BVH downward-settling attic dust weight feeding GPU inertial mass (<code>1 + 6.5 * dust_load</code>) and shader matte dust coverage.</li>
+              <li><code>swf_junc</code> / <code>swf_pin</code> (bool, vertex): Marks degree &ge; 3 web junctions for <code>BEZIER VECTOR</code> cusp handles and trapped junction micro-clots (excluded on pinned wall anchors).</li>
+              <li><code>swf_coverage</code> (float, vertex): Camera-distance optical coverage factor preventing sub-pixel aliasing without inflating thick close-up strands.</li>
+              <li><code>swf_glue_zone</code> (float, edge/vertex): Isolates Orb Web Plateau-Rayleigh glue pearls strictly to sticky capture spirals.</li>
+              <li><code>swf_shot_t</code> / <code>swf_break_f</code> (float, vertex/edge): Web Shot projectile release timing and per-edge fracture frame written into the bake cache.</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <!-- Verification -->
+      <section id="verification">
+        <h2>Automated Verification &amp; Benchmarks</h2>
+        <p class="section-intro">
+          Three pure-Python + NumPy physics test suites plus headless Blender 5.2 LTS Cycles, OpenGL, and Vulkan checks verify every release.
+        </p>
+
+        <div class="code-block">
+          <div class="code-bar">
+            <span>Run from cloned repository root (test scripts are excluded from <code>arachne-4.6.3.zip</code>)</span>
+            <button class="copy-btn" type="button" id="copy-tests">Copy</button>
+          </div>
+          <pre id="test-cmds">python test_shot.py
+python test_cobweb.py
+python test_photoreal.py</pre>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Gate</th>
+                <th>What It Verifies</th>
+                <th>Measured (v4.6.3)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Cycles White-Furnace</td>
+                <td>Energy conservation of silk shader in raw linear EXR (must not gain light)</td>
+                <td><code>max = 1.0039</code>, <code>p99.5 = 1.0000</code>, <code>0</code> <code>AddShader</code></td>
+                <td class="status-pass">PASS</td>
+              </tr>
+              <tr>
+                <td>Chaotic Topology &amp; FDM</td>
+                <td>3-way spider-spun branching, static force balance, and GLSL hardware limits</td>
+                <td><code>deg3 = 95.0%</code>, residual <code>4.32e-06</code>, 10/10 kernels &le; 8 imgs</td>
+                <td class="status-pass">PASS</td>
+              </tr>
+              <tr>
+                <td>Taut Cells &amp; Drape</td>
+                <td>Short interior cells stay crisp while aged lower hammocks drape naturally</td>
+                <td>Short chord dev <code>0.0014 m</code>, aged drape <code>+0.130 m</code>, 5 tulle sheets</td>
+                <td class="status-pass">PASS</td>
+              </tr>
+              <tr>
+                <td>BVH Dust &amp; Real Weight</td>
+                <td>Downward dust accumulation, heavier dusty sag, and non-periodic clumping</td>
+                <td><code>r = 0.462</code>, dusty sag <code>1.65x</code> clean, anti-periodicity <code>3.99x</code></td>
+                <td class="status-pass">PASS</td>
+              </tr>
+              <tr>
+                <td>Orb Web Biomechanics</td>
+                <td>Eccentric hub, radial-to-spiral stiffness contrast, downward-only scallops</td>
+                <td><code>FDM = 6.19e-08</code>, <code>17.5x</code> stiffness, <code>0/555</code> upward, <code>0</code> broken</td>
+                <td class="status-pass">PASS</td>
+              </tr>
+              <tr>
+                <td>OpenGL &amp; Vulkan UI</td>
+                <td>UI draw, live solver, bake/free, Strandify, and diagnostics on both backends</td>
+                <td>Clean click-through on Blender 5.2 OpenGL and Vulkan</td>
+                <td class="status-pass">PASS</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Closing CTA -->
+      <div class="closing-bar">
+        <div>
+          <h2>Ready for Blender 5.2 LTS</h2>
+          <p>Zero Python dependencies, ~170 KB extension zip, GPL-3.0-or-later.</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/alanmsyarif/procedural-cobwebs-generator/releases/latest">
+            Download arachne-4.6.3.zip<svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+          </a>
+          <a class="btn" href="https://github.com/alanmsyarif/procedural-cobwebs-generator">
+            Source on GitHub<svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <div>Arachne 4.6.3 &middot; Cobweb physics adapted from Chang &amp; Luoh (Pixar, SIGGRAPH Talks 2019) and Thomas Kole.</div>
+      <div>
+        <a href="https://github.com/alanmsyarif/procedural-cobwebs-generator">Source on GitHub<svg class="ext-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
+        &middot; GPL-3.0-or-later
+      </div>
+    </div>
+  </footer>
+
+  <!-- Full-Resolution Lookdev Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+    <div class="lightbox-top">
+      <span class="lightbox-counter" id="lb-counter">1 / 7</span>
+      <div class="lightbox-controls">
+        <button class="lb-btn" id="lb-prev" type="button" aria-label="Previous plate">&larr; Prev</button>
+        <button class="lb-btn" id="lb-next" type="button" aria-label="Next plate">Next &rarr;</button>
+        <button class="lb-btn" id="lb-zoom" type="button" aria-pressed="false">1:1 Pixels</button>
+        <button class="lb-btn" id="lb-close" type="button">Close (Esc)</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lb-stage"></div>
+    <div class="lightbox-foot">
+      <strong id="lb-title"></strong><span id="lb-desc"></span>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      /* Lightbox with keyboard focus trap, Prev/Next stepping, and 1:1 native pixel zoom */
+      var lb = document.getElementById("lightbox");
+      var lbStage = document.getElementById("lb-stage");
+      var lbCounter = document.getElementById("lb-counter");
+      var lbTitle = document.getElementById("lb-title");
+      var lbDesc = document.getElementById("lb-desc");
+      var lbPrev = document.getElementById("lb-prev");
+      var lbNext = document.getElementById("lb-next");
+      var lbZoom = document.getElementById("lb-zoom");
+      var lbClose = document.getElementById("lb-close");
+      var triggers = Array.prototype.slice.call(document.querySelectorAll(".plate-btn[data-plate]"));
+      var plates = triggers.map(function (btn) {
+        var img = btn.querySelector("img");
+        var fig = btn.closest("figure");
+        var fc = fig ? fig.querySelector("figcaption") : null;
+        var titleEl = fc ? fc.querySelector(".plate-title") : null;
+        var titleText = img.alt;
+        if (titleEl) {
+          var numEl = titleEl.querySelector(".plate-num");
+          var titleClone = titleEl.cloneNode(true);
+          var numClone = titleClone.querySelector(".plate-num");
+          if (numClone) numClone.remove();
+          var cleanName = titleClone.textContent.trim().replace(/\s+/g, " ");
+          titleText = numEl ? ("Plate " + numEl.textContent.trim() + " / " + cleanName) : cleanName;
+        }
+        var descText = "";
+        if (fc) {
+          var clone = fc.cloneNode(true);
+          var t = clone.querySelector(".plate-title");
+          if (t) t.remove();
+          descText = clone.textContent.trim().replace(/\s+/g, " ");
+        }
+        return {
+          btn: btn,
+          src: img.getAttribute("src"),
+          alt: img.alt,
+          width: img.getAttribute("width"),
+          height: img.getAttribute("height"),
+          title: titleText,
+          desc: descText
+        };
+      });
+
+      var currentIndex = 0;
+      var lastTrigger = null;
+
+      function setZoom(actual) {
+        lb.classList.toggle("actual-size", actual);
+        lbZoom.setAttribute("aria-pressed", actual ? "true" : "false");
+        lbZoom.textContent = actual ? "Fit View" : "1:1 Pixels";
+      }
+
+      function renderPlate(idx) {
+        currentIndex = (idx + plates.length) % plates.length;
+        var p = plates[currentIndex];
+        lbStage.innerHTML = "";
+        var view = document.createElement("img");
+        view.src = p.src;
+        view.alt = p.alt;
+        if (p.width) view.width = Number(p.width);
+        if (p.height) view.height = Number(p.height);
+        lbStage.appendChild(view);
+        lbCounter.textContent = (currentIndex + 1) + " / " + plates.length + " (" + p.width + "x" + p.height + ")";
+        lbTitle.textContent = p.title + ":";
+        lbDesc.textContent = p.desc;
+        setZoom(false);
+      }
+
+      function openLb(idx, trigger) {
+        lastTrigger = trigger || null;
+        renderPlate(idx);
+        lb.classList.add("open");
+        document.documentElement.style.overflow = "hidden";
+        document.body.style.overflow = "hidden";
+        lbClose.focus();
+      }
+
+      function closeLb() {
+        if (!lb.classList.contains("open")) return;
+        lb.classList.remove("open");
+        setZoom(false);
+        lbStage.innerHTML = "";
+        document.documentElement.style.overflow = "";
+        document.body.style.overflow = "";
+        if (lastTrigger) {
+          lastTrigger.focus();
+          lastTrigger = null;
+        }
+      }
+
+      triggers.forEach(function (btn, idx) {
+        btn.addEventListener("click", function () { openLb(idx, btn); });
+      });
+
+      lbPrev.addEventListener("click", function () { renderPlate(currentIndex - 1); });
+      lbNext.addEventListener("click", function () { renderPlate(currentIndex + 1); });
+      lbZoom.addEventListener("click", function () {
+        setZoom(!lb.classList.contains("actual-size"));
+      });
+      lbClose.addEventListener("click", closeLb);
+      lbStage.addEventListener("click", function (e) { if (e.target === lbStage) closeLb(); });
+      lb.addEventListener("wheel", function (e) {
+        if (!lb.classList.contains("actual-size")) e.preventDefault();
+      }, { passive: false });
+
+      var focusables = [lbPrev, lbNext, lbZoom, lbClose];
+      document.addEventListener("keydown", function (e) {
+        if (!lb.classList.contains("open")) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeLb();
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          renderPlate(currentIndex - 1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          renderPlate(currentIndex + 1);
+        } else if (e.key === "Tab") {
+          var first = focusables[0];
+          var last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      });
+
+      /* Copy button for verification commands */
+      var copyBtn = document.getElementById("copy-tests");
+      var testCmds = document.getElementById("test-cmds");
+      if (copyBtn && testCmds && navigator.clipboard) {
+        copyBtn.addEventListener("click", function () {
+          navigator.clipboard.writeText(testCmds.textContent.trim()).then(function () {
+            copyBtn.textContent = "Copied";
+            window.setTimeout(function () { copyBtn.textContent = "Copy"; }, 1800);
+          });
+        });
+      }
+
+      /* Active section scrollspy */
+      var navLinks = Array.prototype.slice.call(document.querySelectorAll(".nav-links a[href^='#']"));
+      var sections = navLinks.map(function (a) {
+        return { link: a, el: document.querySelector(a.getAttribute("href")) };
+      }).filter(function (s) { return s.el; });
+
+      if ("IntersectionObserver" in window && sections.length) {
+        var obs = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            sections.forEach(function (s) {
+              if (s.el === entry.target) s.link.setAttribute("aria-current", "location");
+              else s.link.removeAttribute("aria-current");
+            });
+          });
+        }, { rootMargin: "-25% 0px -65% 0px", threshold: 0 });
+        sections.forEach(function (s) { obs.observe(s.el); });
+      }
+    })();
+  </script>
+</body>
+</html>

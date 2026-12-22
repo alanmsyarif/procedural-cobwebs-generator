@@ -8,7 +8,7 @@ name = "Arachne"
 tagline = "Procedural spider webs with a native GPU tearing solver"
 maintainer = "Amsy"
 type = "add-on"
-version = "4.6.2"
+version = "4.6.3"
 license = ["SPDX:GPL-3.0-or-later"]
 website = "https://github.com/alanmsyarif/procedural-cobwebs-generator"
 tags = ["Add Mesh", "Physics", "Material"]
@@ -21,7 +21,10 @@ paths_exclude_pattern = [
   "__pycache__/",
   "/.git/",
   "/.claude/",
+  "/.impeccable/",
+  "/PRODUCT.md",
   "/images/",
+  "/docs/",
   "/test_shot.py",
   "/test_cobweb.py",
   "/test_photoreal.py",

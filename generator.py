@@ -2126,6 +2126,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
         # short cell (< 0.12 m) stays strictly taut and straight (droop = 0.0).
         lace_interior_ids = []
         lace_pool = []
+        focus_centers = []
         if n_out > n_coarse:
             n_lace = max(
                 240, int(min(p.cobweb_steps, 600) * (1.10 + 0.85 * age))
@@ -2680,12 +2681,396 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                 )
                 n_out = len(verts_arr)
 
+        # ---- Pass 5d: Localized FDM-relaxed gossamer tulle-lace sheets ----
+        # Picks 2-3 well-separated bounding span pairs inside aged corners and
+        # draped hammock pockets, weaves an irregular spider-loom warp+weft
+        # membrane with natural tear holes and diagonal cross-ties, welds the
+        # perimeter directly onto existing span vertices, and solves local FDM
+        # with randomized edge force densities so every cell relaxes into an
+        # organic, taut, irregular gossamer polygon (5-9 um, droop = 0.0).
+        if age >= 0.18 and len(all_sub_spans) >= 2:
+            if age >= 0.65:
+                n_sheets_target = 5
+            elif age >= 0.35:
+                n_sheets_target = 3
+            elif age >= 0.25:
+                n_sheets_target = 2
+            else:
+                n_sheets_target = 1
+            span_chains = []
+            for ia, ib, sub_ids in all_sub_spans:
+                if (ia in detached_deg1_set or ib in detached_deg1_set
+                        or len(sub_ids) < 2):
+                    continue
+                ch = [ia] + list(sub_ids) + [ib]
+                pa, pb = verts_arr[ia], verts_arr[ib]
+                slen = float(np.linalg.norm(pb - pa))
+                if not (0.14 <= slen <= 0.72):
+                    continue
+                mid_v = sub_ids[len(sub_ids) // 2]
+                pmid = verts_arr[mid_v]
+                sk_s = float(sky_open[mid_v]) if mid_v < len(sky_open) else 0.7
+                span_chains.append((ch, pmid, slen, sk_s))
+
+            if len(span_chains) >= 2:
+                z_lo_t = float(verts_arr[:, 2].min())
+                z_sp_t = max(float(verts_arr[:, 2].max()) - z_lo_t, 1e-6)
+                pair_cands = []
+                n_sc = len(span_chains)
+                for i_a in range(n_sc):
+                    ch_a, pm_a, ln_a, sk_a = span_chains[i_a]
+                    pa0, pa1 = verts_arr[ch_a[0]], verts_arr[ch_a[-1]]
+                    va_dir = pa1 - pa0
+                    for i_b in range(i_a + 1, n_sc):
+                        ch_b, pm_b, ln_b, sk_b = span_chains[i_b]
+                        d_mid = float(np.linalg.norm(pm_b - pm_a))
+                        if not (0.10 <= d_mid <= 0.48):
+                            continue
+                        pb0, pb1 = verts_arr[ch_b[0]], verts_arr[ch_b[-1]]
+                        # Orient chain B to match chain A without a bowtie twist
+                        d_same = (float(np.linalg.norm(pa0 - pb0))
+                                  + float(np.linalg.norm(pa1 - pb1)))
+                        d_flip = (float(np.linalg.norm(pa0 - pb1))
+                                  + float(np.linalg.norm(pa1 - pb0)))
+                        ch_b_use = ch_b if d_same <= d_flip else list(reversed(ch_b))
+                        # Reject degenerate near-collinear pairs with tiny area
+                        area_est = float(np.linalg.norm(
+                            np.cross(va_dir, pm_b - pm_a)
+                        ))
+                        if area_est < 0.015:
+                            continue
+                        sheet_c = 0.5 * (pm_a + pm_b)
+                        shelt_b = 1.0 + 0.75 * (1.0 - 0.5 * (sk_a + sk_b))
+                        low_b = 1.0 + 0.75 * (
+                            1.0 - (float(sheet_c[2]) - z_lo_t) / z_sp_t
+                        )
+                        foc_b = 1.0
+                        if focus_centers:
+                            df_min = min(
+                                float(np.linalg.norm(sheet_c - fc))
+                                for fc in focus_centers
+                            )
+                            foc_b = 1.0 + 1.25 * math.exp(-(df_min / 0.35) ** 2)
+                        sc_p = (min(area_est, 0.22) * max(shelt_b, low_b)
+                                * foc_b)
+                        pair_cands.append((sc_p, i_a, i_b, ch_a, ch_b_use, sheet_c))
+
+                pair_cands.sort(key=lambda x: x[0], reverse=True)
+                chosen_sheets = []
+                used_span_idx = set()
+                min_sh_sep = max(0.18 * diag, 0.20)
+                for _sc, ia_s, ib_s, ch_a, ch_b_u, sh_c in pair_cands:
+                    if ia_s in used_span_idx or ib_s in used_span_idx:
+                        continue
+                    if any(float(np.linalg.norm(sh_c - oc)) < min_sh_sep
+                           for _, _, oc in chosen_sheets):
+                        continue
+                    chosen_sheets.append((ch_a, ch_b_u, sh_c))
+                    used_span_idx.add(ia_s)
+                    used_span_idx.add(ib_s)
+                    if len(chosen_sheets) >= n_sheets_target:
+                        break
+                # Fallback without distance separation if room is compact
+                if len(chosen_sheets) < n_sheets_target:
+                    for _sc, ia_s, ib_s, ch_a, ch_b_u, sh_c in pair_cands:
+                        if ia_s in used_span_idx or ib_s in used_span_idx:
+                            continue
+                        chosen_sheets.append((ch_a, ch_b_u, sh_c))
+                        used_span_idx.add(ia_s)
+                        used_span_idx.add(ib_s)
+                        if len(chosen_sheets) >= n_sheets_target:
+                            break
+
+                tulle_verts = []
+                tulle_dust = []
+                for ch_a, ch_b_u, _sh_c in chosen_sheets:
+                    n_warp = (dust_rnd.randint(10, 15) if age >= 0.45
+                              else dust_rnd.randint(7, 10))
+                    n_weft = (dust_rnd.randint(7, 11) if age >= 0.45
+                              else dust_rnd.randint(5, 8))
+                    # Irregular monotonic spacing along bounding spans
+                    u_pts = [0.0]
+                    for w in range(1, n_warp - 1):
+                        base_u = w / float(n_warp - 1)
+                        jit_u = dust_rnd.uniform(-0.30, 0.30) / float(n_warp - 1)
+                        u_pts.append(min(0.96, max(0.04, base_u + jit_u)))
+                    u_pts.append(1.0)
+                    u_pts.sort()
+
+                    # Weld warp endpoints directly onto actual span vertices
+                    na_c = len(ch_a)
+                    nb_c = len(ch_b_u)
+                    perim_a = [
+                        ch_a[min(na_c - 1, int(round(u * (na_c - 1))))]
+                        for u in u_pts
+                    ]
+                    perim_b = [
+                        ch_b_u[min(nb_c - 1, int(round(u * (nb_c - 1))))]
+                        for u in u_pts
+                    ]
+
+                    # Build local node graph: pinned perimeter + interior grid
+                    loc_verts = []
+                    loc_pinned = set()
+                    glob_to_loc = {}
+                    loc_to_glob = {}
+
+                    def _get_perim_loc(gv):
+                        lv = glob_to_loc.get(gv)
+                        if lv is None:
+                            lv = len(loc_verts)
+                            loc_verts.append(verts_arr[gv].copy())
+                            loc_pinned.add(lv)
+                            glob_to_loc[gv] = lv
+                            loc_to_glob[lv] = gv
+                        return lv
+
+                    grid_loc = [[0] * (n_weft + 1) for _ in range(n_warp)]
+                    node_uv = {}
+                    for w in range(n_warp):
+                        la = _get_perim_loc(perim_a[w])
+                        lb = _get_perim_loc(perim_b[w])
+                        grid_loc[w][0] = la
+                        grid_loc[w][n_weft] = lb
+                        pa_w = loc_verts[la]
+                        pb_w = loc_verts[lb]
+                        # Irregular monotonic stations across warp w
+                        v_vals = [0.0]
+                        for s in range(1, n_weft):
+                            bv = s / float(n_weft)
+                            jv = dust_rnd.uniform(-0.26, 0.26) / float(n_weft)
+                            v_vals.append(min(0.94, max(0.06, bv + jv)))
+                        v_vals.append(1.0)
+                        v_vals.sort()
+                        for s in range(1, n_weft):
+                            v_f = v_vals[s]
+                            pt_i = pa_w * (1.0 - v_f) + pb_w * v_f
+                            pt_i += np.array([
+                                dust_rnd.uniform(-0.006, 0.006),
+                                dust_rnd.uniform(-0.006, 0.006),
+                                dust_rnd.uniform(-0.006, 0.006),
+                            ], dtype=np.float64)
+                            lv = len(loc_verts)
+                            loc_verts.append(pt_i)
+                            grid_loc[w][s] = lv
+                            node_uv[lv] = (u_pts[w], v_f)
+
+                    # Natural organic tear holes + 18-26% random decay + diagonal ties
+                    n_holes = dust_rnd.randint(1, 3)
+                    holes = [
+                        (dust_rnd.uniform(1.0, max(1.5, n_warp - 2.0)),
+                         dust_rnd.uniform(1.0, max(1.5, n_weft - 1.5)),
+                         dust_rnd.uniform(0.95, 1.75))
+                        for _ in range(n_holes)
+                    ]
+                    decay_p = dust_rnd.uniform(0.18, 0.26)
+
+                    def _in_hole(wf, sf):
+                        for hw, hs, hr in holes:
+                            if ((wf - hw) ** 2 + (sf - hs) ** 2) < hr * hr:
+                                return True
+                        return False
+
+                    raw_edges = set()
+
+                    def _add_loc_e(u_l, v_l):
+                        if u_l == v_l:
+                            return
+                        k_e = (u_l, v_l) if u_l < v_l else (v_l, u_l)
+                        raw_edges.add(k_e)
+
+                    # Warp links
+                    for w in range(n_warp):
+                        is_border = (w == 0 or w == n_warp - 1)
+                        for s in range(n_weft):
+                            if not is_border:
+                                if _in_hole(w, s + 0.5):
+                                    continue
+                                if dust_rnd.random() < decay_p * 0.55:
+                                    continue
+                            _add_loc_e(grid_loc[w][s], grid_loc[w][s + 1])
+
+                    # Weft links + irregular diagonal cross-ties
+                    for w in range(n_warp - 1):
+                        for s in range(1, n_weft):
+                            if _in_hole(w + 0.5, s):
+                                continue
+                            if dust_rnd.random() >= decay_p:
+                                _add_loc_e(grid_loc[w][s], grid_loc[w + 1][s])
+                            # Diagonal cross-tie (~30%) to break rectilinear grid
+                            if dust_rnd.random() < 0.30:
+                                s2 = s + dust_rnd.choice((-1, 1))
+                                if 1 <= s2 < n_weft and not _in_hole(w + 0.5, 0.5 * (s + s2)):
+                                    _add_loc_e(grid_loc[w][s], grid_loc[w + 1][s2])
+
+                    # Iteratively prune unpinned nodes with degree < 2 so zero
+                    # dangling stubs remain inside the tulle sheet
+                    n_loc = len(loc_verts)
+                    alive = [True] * n_loc
+                    edge_list = list(raw_edges)
+                    changed = True
+                    while changed:
+                        changed = False
+                        ldeg = [0] * n_loc
+                        for u_l, v_l in edge_list:
+                            if alive[u_l] and alive[v_l]:
+                                ldeg[u_l] += 1
+                                ldeg[v_l] += 1
+                        for lv in range(n_loc):
+                            if alive[lv] and lv not in loc_pinned and ldeg[lv] < 2:
+                                alive[lv] = False
+                                changed = True
+                    edge_list = [
+                        (u_l, v_l) for u_l, v_l in edge_list
+                        if alive[u_l] and alive[v_l]
+                        and not (u_l in loc_pinned and v_l in loc_pinned)
+                    ]
+                    if len(edge_list) < 6:
+                        continue
+
+                    # Keep only components anchored to loc_pinned
+                    ladj = [[] for _ in range(n_loc)]
+                    for u_l, v_l in edge_list:
+                        ladj[u_l].append(v_l)
+                        ladj[v_l].append(u_l)
+                    reach_pin = set(loc_pinned)
+                    stk = list(loc_pinned)
+                    while stk:
+                        cur = stk.pop()
+                        for nb_l in ladj[cur]:
+                            if nb_l not in reach_pin:
+                                reach_pin.add(nb_l)
+                                stk.append(nb_l)
+                    edge_list = [
+                        (u_l, v_l) for u_l, v_l in edge_list
+                        if u_l in reach_pin and v_l in reach_pin
+                    ]
+                    if len(edge_list) < 6:
+                        continue
+
+                    # Randomized edge force densities so cells relax into organic
+                    # irregular polygons (outer border warps slightly tauter)
+                    border_nodes = (set(grid_loc[0]) | set(grid_loc[n_warp - 1]))
+                    loc_q = np.empty(len(edge_list), dtype=np.float64)
+                    for ei, (u_l, v_l) in enumerate(edge_list):
+                        if u_l in border_nodes and v_l in border_nodes:
+                            loc_q[ei] = dust_rnd.uniform(1.8, 2.8)
+                        else:
+                            loc_q[ei] = dust_rnd.uniform(0.4, 2.2)
+
+                    tulle_grav = 0.015 * (0.3 + 2.0 * age)
+                    loc_eq, _ = _solve_fdm(
+                        loc_verts, edge_list, loc_pinned, loc_q,
+                        gravity_weight=tulle_grav, max_iter=120, tol=1e-5,
+                        nearest=nearest,
+                    )
+
+                    # Fast 5-point sky_open sampling on sheet corners + center
+                    sk_a0 = eval_sky(verts_arr[ch_a[0]])
+                    sk_a1 = eval_sky(verts_arr[ch_a[-1]])
+                    sk_b0 = eval_sky(verts_arr[ch_b_u[0]])
+                    sk_b1 = eval_sky(verts_arr[ch_b_u[-1]])
+                    p_cen = 0.25 * (verts_arr[ch_a[0]] + verts_arr[ch_a[-1]]
+                                    + verts_arr[ch_b_u[0]] + verts_arr[ch_b_u[-1]])
+                    sk_cen = eval_sky(p_cen)
+
+                    # Compute true per-node horizontality from relaxed edges
+                    lh_sum = np.zeros(n_loc, dtype=np.float64)
+                    lh_cnt = np.zeros(n_loc, dtype=np.int32)
+                    kept_edges = []
+                    for u_l, v_l in edge_list:
+                        dv = loc_eq[v_l] - loc_eq[u_l]
+                        ln = float(np.linalg.norm(dv))
+                        if ln < 0.004:
+                            continue
+                        kept_edges.append((u_l, v_l))
+                        hz = math.sqrt(max(1.0 - (abs(dv[2]) / ln) ** 2, 0.0))
+                        lh_sum[u_l] += hz
+                        lh_sum[v_l] += hz
+                        lh_cnt[u_l] += 1
+                        lh_cnt[v_l] += 1
+                    if not kept_edges:
+                        continue
+
+                    used_int = sorted({
+                        lv for e_uv in kept_edges for lv in e_uv
+                        if lv not in loc_pinned
+                    })
+                    if not used_int:
+                        continue
+                    int_pts = loc_eq[used_int]
+                    wn_t = _warped_noise3(int_pts, int(p.seed) * 31 + 7)
+                    wn_ts = np.clip((wn_t - 0.36) / 0.36, 0.0, 1.0)
+                    wn_ts = wn_ts * wn_ts * (3.0 - 2.0 * wn_ts)
+
+                    for idx_i, lv in enumerate(used_int):
+                        gv = n_out + len(tulle_verts)
+                        loc_to_glob[lv] = gv
+                        tulle_verts.append(loc_eq[lv])
+                        u_f, v_f = node_uv.get(lv, (0.5, 0.5))
+                        sk_bilin = (
+                            (1.0 - u_f) * (1.0 - v_f) * sk_a0
+                            + u_f * (1.0 - v_f) * sk_a1
+                            + (1.0 - u_f) * v_f * sk_b0
+                            + u_f * v_f * sk_b1
+                        )
+                        belly_uv = 4.0 * v_f * (1.0 - v_f)
+                        sk_l = 0.65 * sk_bilin + 0.35 * sk_cen
+                        hz_l = (float(lh_sum[lv] / lh_cnt[lv])
+                                if lh_cnt[lv] > 0 else 0.7)
+                        settle_t = (0.12 + 0.88 * sk_l) * (0.18 + 0.82 * hz_l)
+                        ns_t = float(wn_ts[idx_i])
+                        patch_t = 0.28 + 0.72 * ns_t
+                        # Gentle sheltered-pocket boost so tulle sheets read
+                        # softly in both backlight and flat daylight
+                        shelt_boost = 0.10 * age * (1.0 - 0.5 * sk_l)
+                        raw_t = (
+                            (0.28 + shelt_boost
+                             + 0.78 * settle_t * (0.45 + 0.55 * belly_uv)
+                             * patch_t)
+                            * age_drive
+                        )
+                        d_t = min(
+                            0.94,
+                            max(ambient_floor * 0.90,
+                                raw_t * dust_rnd.uniform(0.95, 1.05)),
+                        )
+                        tulle_dust.append(float(d_t))
+                        t_rad = dust_rnd.uniform(0.11, 0.18)
+                        t_drag = float(drag_age / max(t_rad, 0.25))
+                        out_pin.append(False)
+                        out_pin_break.append(0.0)
+                        out_rad.append(t_rad)
+                        out_drag.append(t_drag)
+                        out_slack.append(
+                            float(min(1.0, (0.30 + 0.35 * belly_uv)
+                                      * (0.40 + 0.60 * age)))
+                        )
+                        lace_interior_ids.append(gv)
+
+                    for u_l, v_l in kept_edges:
+                        gu = loc_to_glob.get(u_l)
+                        gv = loc_to_glob.get(v_l)
+                        if gu is not None and gv is not None:
+                            push_edge(gu, gv, SILK_TANGLE)
+
+                if tulle_verts:
+                    verts_arr = np.concatenate(
+                        [verts_arr, np.asarray(tulle_verts, dtype=np.float64)],
+                        axis=0,
+                    )
+                    out_dust = np.concatenate(
+                        [out_dust, np.asarray(tulle_dust, dtype=np.float32)],
+                        axis=0,
+                    )
+                    n_out = len(verts_arr)
+
         # ---- Pass 7a: Sparse fresh taut repair threads (two-gen palimpsest) ----
         # On aged webs (age >= 0.25), spin a sparse generation of crisp,
         # razor-thin, clean, taut straight repair draglines cutting across the
         # older dusty web (rad_scale=0.24, dust=0.01..0.05, slack=0.0, droop=0).
         if age >= 0.25 and n_out > n_coarse:
-            n_repair = max(38, int(min(p.cobweb_steps, 600) * 0.16 * age))
+            n_repair = max(50, int(min(p.cobweb_steps, 600) * 0.26 * age))
             repair_pool = [
                 i for i in range(n_coarse, len(v_cls))
                 if v_cls[i] == SILK_TANGLE and not out_pin[i]

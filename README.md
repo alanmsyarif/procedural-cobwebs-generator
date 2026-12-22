@@ -1,10 +1,22 @@
 # Arachne
 
-Procedural spider webs for Blender, with a GPU tearing solver. Generate a
-web, simulate it with silk-like physics on your GPU, render it as strands
-all from one panel. No dependencies.
+Procedural spider webs for Blender, with a native GPU tearing solver. Generate a
+web, simulate it with silk-like physics on your GPU, render it as micron-scale
+strands all from one panel. No dependencies.
 
-Minimum Blender 5.2 LTS.
+Minimum Blender 5.2 LTS. Full illustrated documentation: [docs/index.html](docs/index.html).
+
+![Chaotic Cobweb backlit timber rafters](docs/images/photo_attic_backlight.png)
+
+| Attic Daylight (Front-Lit) | 5 cm Macro: Silk & Frosted Micro-Dust |
+|---|---|
+| ![Chaotic Cobweb daylight rafters](docs/images/photo_attic_frontlight.png) | ![5 cm macro cobweb silk and frosted dust](docs/images/photo_macro_garland.png) |
+
+| Orb Web Backlight | Orb Web 1:1 Macro (Plateau-Rayleigh Pearls) |
+|---|---|
+| ![Orb Web backlight](docs/images/photo_orb_backlight.png) | ![Orb Web macro glue droplets](docs/images/photo_orb_macro.png) |
+
+![Dynamic Real-Weight Proof: Fresh Taut vs Aged Heavy under identical breeze](docs/images/photo_weight_motion_strip.png)
 
 ## Install
 
@@ -27,8 +39,9 @@ vertices → **Pin / Unpin**.
 
 **Chaotic Cobweb** spider-spun 3D webbing anchored to your scene
 geometry, combining *Theridiidae* 3-zone architecture (stiff structural
-scaffolding, valence-capped Y-junction tangle fill, and weakly anchored
-vertical gumfoot trap lines) with Force Density static form-finding,
+scaffolding, valence-capped Y-junction tangle fill, vertical gumfoot trap
+lines), 3-wave localized taut micro-lacework, and up to 5 FDM-relaxed
+gossamer tulle-lace sheet pockets with emergent gravity hammock drape,
 nonlinear silk XPBD mechanics, and low-Reynolds-number airflow. Select a
 corner, prop or room and simulated spiders spin between the surfaces.
 
@@ -42,8 +55,8 @@ corner, prop or room and simulated spiders spin between the surfaces.
   the frame tears.
 - **Age / Weathering** 0 = fresh taut house cobweb, 1 = aged dusty attic
   drapes (heavier BVH-settled dust mass-loading up to 7.5x vertex inertia,
-  coalesced veil-ribbons, hanging dust tassels, deeper point-loaded catenary
-  sag, softer compliance, weaker secondary anchors).
+  localized FDM-relaxed tulle-lace sheets, emergent detached hammock drape,
+  softer compliance, weaker secondary anchors).
 
 **Web Shot** strands fired from an emitter over time. Each shot leaves at
 its own frame, flies at **Shot Speed**, sticks where it hits. A miss keeps
@@ -142,11 +155,13 @@ Built on Blender's native GPU module, nothing to install.
 ## Rendering
 
 **Strandify** converts the simulated web to micron-scale smooth silk geometry
-(Catmull-Rom, camera-aware sub-pixel coverage, structural radius coupling,
-tapered broken tips) plus class-specific micro-structures: **Glue Beads**
-(refractive Plateau-Rayleigh droplets strictly on Orb Web capture spirals),
-**Dust Floccules** (tangled fibrous lint tufts clustered on dusty drapes),
-**Anchor Pads** (piriform attachment discs), and optional **Render as Curves**.
+(`BEZIER` with `AUTO` interior handles and `VECTOR` junction cusps,
+camera-aware sub-pixel coverage, structural radius coupling, pyriform junction
+taper, tapered broken tips) plus class-specific micro-structures: **Glue Beads**
+(polydisperse gravity-eccentric Plateau-Rayleigh droplets strictly on Orb Web
+capture spirals), **Dust Floccules** (angular frosted micro-dust crumbs and
+junction-trapped organic micro-clots), **Anchor Pads** (piriform attachment
+discs), and optional **Render as Curves**.
 Three silk display modes, switched on the modifier:
 
 | | |

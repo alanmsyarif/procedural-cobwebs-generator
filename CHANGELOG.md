@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.6.3
+
+**FDM-relaxed tulle-lace cobweb sheets, junction-trapped dust clots & illustrated documentation site.**
+
+- **Localized gossamer tulle-lace sheet pockets (`generator.py` Pass 5d).** Generates up to 5 well-separated irregular warp+weft spider-loom pockets on aged cobwebs (`age >= 0.18`), welded directly onto parent bounding spans, decayed with natural tear holes, and relaxed via local randomized-tension FDM so interior cells form organic taut gossamer membranes (`short_dev_max = 0.0014 m`, emergent drape `+0.130 m`, `300,641` evaluated attic polys).
+- **Junction-trapped micro-clots & pinprick-free matte dust (`strandify.py` v35, `materials.py` Silk v21 / Dust v18).** Adds pyriform junction flare (`Radius Taper = 0.52`), welds matte dust micro-clots and dark organic detritus directly into aged interior junctions (`swf_junc AND NOT swf_pin AND dust > 0.42`, zero jitter), lowers along-strand dust crumb scale and muted attic-dust albedo `(0.26..0.52)` to eliminate wide-shot white pinprick sparkles, and tunes translucent dusty-veil coverage (`White-Furnace max = 1.0039`, zero `AddShader`).
+- **Illustrated documentation page (`docs/index.html`, `docs/images/`, `README.md`).** Adds a self-contained darkfield documentation site with click-to-zoom Cycles render galleries, parameter reference tables, GPU physics breakdown, and verification metrics (excluded from the extension zip via `blender_manifest.toml`).
+
 ## 4.6.2
 
 **Authentic tensioned spiderweb behavior & emergent gravity drape.** Eliminates hair-like loose strands and uniform per-edge procedural sag in Chaotic Cobweb while preserving Orb Web's photographic fidelity.

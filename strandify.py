@@ -44,7 +44,7 @@ def _build_group():
     sock_in(iface, "Strand Radius",      'NodeSocketFloat', 0.000032,
             0.00001, 0.005)
     sock_in(iface, "Radius Variation",   'NodeSocketFloat', 0.4, 0.0, 1.0)
-    sock_in(iface, "Radius Taper",       'NodeSocketFloat', 0.45, 0.0, 0.95)
+    sock_in(iface, "Radius Taper",       'NodeSocketFloat', 0.52, 0.0, 0.95)
     sock_in(iface, "Render as Curves",   'NodeSocketBool',  False)
     sock_in(iface, "Profile Resolution", 'NodeSocketInt',   5, 3, 16)
     sock_in(iface, "Smooth Segments",    'NodeSocketInt',   8, 1, 12)
@@ -790,11 +790,11 @@ def _build_group():
     h.lk(dust_align.outputs["Rotation"], dust_rot.inputs["Rotation"])
     h.lk(dust_e2r.outputs["Rotation"], dust_rot.inputs["Rotate By"])
 
-    # Macro fiber tuft scale:
-    # Strand Radius * (16.0 + 46.0 * POWER(dust_load, 1.15)) * rand(0.35..1.65)
+    # Fine along-strand frosted crust scale (0.03..0.09 mm hugging silk):
+    # Strand Radius * (10.0 + 28.0 * POWER(dust_load, 1.15)) * rand(0.35..1.65)
     d_pow = h.ma('POWER', 2380, 1740, d_pos.outputs["Value"], 1.15)
-    d_ld0 = h.ma('MULTIPLY', 2520, 1740, d_pow.outputs["Value"], 46.0)
-    d_ld1 = h.ma('ADD', 2660, 1740, d_ld0.outputs["Value"], 16.0)
+    d_ld0 = h.ma('MULTIPLY', 2520, 1740, d_pow.outputs["Value"], 28.0)
+    d_ld1 = h.ma('ADD', 2660, 1740, d_ld0.outputs["Value"], 10.0)
     d_r1 = h.ma('MULTIPLY', 2800, 1740, g["Strand Radius"],
                 d_ld1.outputs["Value"])
     seed_dsz = h.ma('ADD', 2600, 2000, g["Seed"], 29.0)
@@ -815,7 +815,7 @@ def _build_group():
     h.lk(d_rz.outputs["Value"], d_scale.inputs["Z"])
 
     dust_iop = h.n("GeometryNodeInstanceOnPoints", 3400, 1460,
-                   label="instance 4-variant floss")
+                   label="instance 4-variant crust")
     h.lk(dust_pts.outputs["Geometry"], dust_iop.inputs["Points"])
     h.lk(dust_variants.outputs["Geometry"], dust_iop.inputs["Instance"])
     dust_iop.inputs["Pick Instance"].default_value = True
@@ -826,9 +826,99 @@ def _build_group():
     dust_real = h.n("GeometryNodeRealizeInstances", 3580, 1460)
     h.lk(dust_iop.outputs["Instances"], dust_real.inputs["Geometry"])
 
-    # Post-realize world-space 3D noise warp (300 um unique per-vertex organic
-    # warp) + subtle gravity-pull -Z droop (-0.00045 * dust_load modulated by
-    # noise) so draped cotton floss visibly hangs off the underside of strands!
+    # ---- Junction-trapped dust micro-clots (interior dusty web crotches) ---
+    # Strictly where swf_junc == True AND NOT swf_pin AND swf_dust_load > 0.42
+    # (~35% random keep, zero tangent jitter so clots sit welded in junctions,
+    # zero points on Orb Web). Reuses v2 & v3 angular clots/detritus.
+    jc_junc = h.named('BOOLEAN', "swf_junc", 2380, 2780)
+    jc_pin = h.named('BOOLEAN', A_PIN, 2380, 2900)
+    jc_npin = h.bmath('NOT', 2540, 2900, jc_pin.outputs["Attribute"])
+    jc_d = h.named('FLOAT', A_DUST_LOAD, 2380, 3040)
+    jc_dpos = h.ma('MAXIMUM', 2540, 3040, jc_d.outputs["Attribute"], 0.0)
+    jc_dusty = h.cmp('FLOAT', 'GREATER_THAN', 2700, 3040,
+                     jc_dpos.outputs["Value"], 0.42, label="dusty junction")
+    seed_jk = h.ma('ADD', 2380, 3180, g["Seed"], 73.0)
+    rv_jkeep = h.n("FunctionNodeRandomValue", 2540, 3180, data_type='FLOAT',
+                   label="junction clot keep")
+    jkmn, jkmx = minmax_sockets(rv_jkeep)
+    jkmn.default_value = 0.0
+    jkmx.default_value = 1.0
+    h.lk(seed_jk.outputs["Value"], rv_jkeep.inputs["Seed"])
+    jc_keep = h.cmp('FLOAT', 'LESS_THAN', 2700, 3180,
+                    _rv_value(rv_jkeep), 0.35)
+    jc_sel0 = h.bmath('AND', 2700, 2840, jc_junc.outputs["Attribute"],
+                      jc_npin.outputs["Boolean"])
+    jc_sel1 = h.bmath('AND', 2860, 3100, jc_dusty.outputs["Result"],
+                      jc_keep.outputs["Result"])
+    jc_sel = h.bmath('AND', 3000, 2960, jc_sel0.outputs["Boolean"],
+                     jc_sel1.outputs["Boolean"])
+
+    jc_pts = h.n("GeometryNodeMeshToPoints", 3160, 2860,
+                 label="junction clot points")
+    h.lk(st_junc.outputs["Geometry"], jc_pts.inputs["Mesh"])
+    h.lk(jc_sel.outputs["Boolean"], jc_pts.inputs["Selection"])
+
+    jc_variants = h.n("GeometryNodeJoinGeometry", 2680, 2600,
+                      label="v2 + v3 junction clots")
+    h.lk(v2_inst.outputs["Instances"], jc_variants.inputs["Geometry"])
+    h.lk(v3_inst.outputs["Instances"], jc_variants.inputs["Geometry"])
+
+    seed_jv = h.ma('ADD', 2860, 2640, g["Seed"], 79.0)
+    rv_jv = h.n("FunctionNodeRandomValue", 3020, 2640, data_type='INT',
+                label="pick v2/v3 clot")
+    jvmn, jvmx = minmax_sockets(rv_jv)
+    jvmn.default_value = 0
+    jvmx.default_value = 1
+    h.lk(seed_jv.outputs["Value"], rv_jv.inputs["Seed"])
+
+    seed_jr = h.ma('ADD', 2860, 3280, g["Seed"], 83.0)
+    rv_jrot = h.n("FunctionNodeRandomValue", 3020, 3280,
+                  data_type='FLOAT_VECTOR', label="clot rand rot")
+    jrmn, jrmx = minmax_sockets(rv_jrot)
+    jrmn.default_value = (0.0, 0.0, 0.0)
+    jrmx.default_value = (6.283185, 6.283185, 6.283185)
+    h.lk(seed_jr.outputs["Value"], rv_jrot.inputs["Seed"])
+    jc_rot = h.n("FunctionNodeEulerToRotation", 3180, 3280)
+    h.lk(_rv_value(rv_jrot), jc_rot.inputs["Euler"])
+
+    # Organic junction clot scale (~0.12..0.38 mm trapped in junction crotch)
+    jc_s0 = h.ma('MULTIPLY', 2860, 3440, jc_dpos.outputs["Value"], 36.0)
+    jc_s1 = h.ma('ADD', 3000, 3440, jc_s0.outputs["Value"], 22.0)
+    jc_s2 = h.ma('MULTIPLY', 3140, 3440, g["Strand Radius"],
+                 jc_s1.outputs["Value"])
+    seed_jsz = h.ma('ADD', 2860, 3580, g["Seed"], 89.0)
+    rv_jsz = h.n("FunctionNodeRandomValue", 3020, 3580, data_type='FLOAT',
+                 label="clot size var")
+    jsmn, jsmx = minmax_sockets(rv_jsz)
+    jsmn.default_value = 0.55
+    jsmx.default_value = 1.45
+    h.lk(seed_jsz.outputs["Value"], rv_jsz.inputs["Seed"])
+    jc_sr = h.ma('MULTIPLY', 3280, 3480, jc_s2.outputs["Value"],
+                 _rv_value(rv_jsz))
+    jc_scale = h.n("ShaderNodeCombineXYZ", 3420, 3480, label="clot scale")
+    h.lk(jc_sr.outputs["Value"], jc_scale.inputs["X"])
+    h.lk(jc_sr.outputs["Value"], jc_scale.inputs["Y"])
+    h.lk(jc_sr.outputs["Value"], jc_scale.inputs["Z"])
+
+    jc_iop = h.n("GeometryNodeInstanceOnPoints", 3400, 2860,
+                 label="instance junction clots")
+    h.lk(jc_pts.outputs["Points"], jc_iop.inputs["Points"])
+    h.lk(jc_variants.outputs["Geometry"], jc_iop.inputs["Instance"])
+    jc_iop.inputs["Pick Instance"].default_value = True
+    h.lk(_rv_value(rv_jv), jc_iop.inputs["Instance Index"])
+    h.lk(jc_rot.outputs["Rotation"], jc_iop.inputs["Rotation"])
+    h.lk(jc_scale.outputs["Vector"], jc_iop.inputs["Scale"])
+
+    jc_real = h.n("GeometryNodeRealizeInstances", 3580, 2860)
+    h.lk(jc_iop.outputs["Instances"], jc_real.inputs["Geometry"])
+
+    dust_all = h.n("GeometryNodeJoinGeometry", 3720, 1600,
+                   label="join strand crust + junction clots")
+    h.lk(dust_real.outputs["Geometry"], dust_all.inputs["Geometry"])
+    h.lk(jc_real.outputs["Geometry"], dust_all.inputs["Geometry"])
+
+    # Post-realize world-space 3D noise warp (Scale=650 unique organic warp) +
+    # subtle gravity-pull -Z droop (-0.00025 * dust_load modulated by noise).
     dw_pos = h.n("GeometryNodeInputPosition", 3520, 1860)
     dw_noise = h.n("ShaderNodeTexNoise", 3680, 1860,
                    label="world-space unique warp")
@@ -852,9 +942,9 @@ def _build_group():
     dw_off = h.vm('ADD', 4160, 1920, dw_warp.outputs["Vector"],
                   dw_gvec.outputs["Vector"], label="warp + gravity")
 
-    dust_warp = h.n("GeometryNodeSetPosition", 3860, 1600,
+    dust_warp = h.n("GeometryNodeSetPosition", 3880, 1600,
                     label="unique world warp + droop")
-    h.lk(dust_real.outputs["Geometry"], dust_warp.inputs["Geometry"])
+    h.lk(dust_all.outputs["Geometry"], dust_warp.inputs["Geometry"])
     h.lk(dw_off.outputs["Vector"], dust_warp.inputs["Offset"])
 
     dust_mat = h.n("GeometryNodeSetMaterial", 4040, 1600, label="dust mat")
@@ -1312,7 +1402,7 @@ def _build_group():
     return nt
 
 
-STRANDIFY_VERSION = 34
+STRANDIFY_VERSION = 35
 
 
 def ensure_strandify_group():
