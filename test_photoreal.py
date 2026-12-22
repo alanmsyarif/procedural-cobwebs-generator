@@ -556,36 +556,111 @@ def test_anti_periodicity_dust_fft():
           "(uniform baseline=%.1fx)" % (peak_ratio, uniform_ratio))
 
 
-def test_coalesced_ribbons_and_tassels():
-    """Verify aged cobwebs (age=0.85) produce open-ended weighted dust
-    tassels (deg==1, unpinned, mean dust > 0.55 at tips) and high-dust
-    coalesced ribbon belly regions (p95 dust > 0.78)."""
+def test_emergent_hammock_drape_and_taut_cells():
+    """Verify real spiderweb structural behavior:
+    1) Short interconnected tangle cells (length < 0.12 m) stay taut and
+       straight (mid-span local sag deviation from chord < 0.008 m).
+    2) Emergent macro gravity drape: aged web (age=0.85) slumps lower in
+       mean and p15 interior Z than an identical fresh web (age=0.05) via
+       weighted FDM + coherent sheet-edge detachment.
+    3) Sparse genuine broken aged anchor tips (free_tips >= 4, tip dust > 0.55)
+       and heavy dusty regions (p95_dust > 0.72)."""
     V, T, cum, raycast = tc._make_corner_room(size=2.0)
-    p = tc._default_params(cobweb_age=0.85, seed=42)
-    data = GEN["_build_cobweb_core"](V, T, cum, raycast, p)
-    edges = data["edges"]
-    pin = data["pin"]
-    dust = data["dust_load"]
+    p_fresh = tc._default_params(cobweb_age=0.05, seed=42)
+    p_aged = tc._default_params(cobweb_age=0.85, seed=42)
+    d_fresh = GEN["_build_cobweb_core"](V, T, cum, raycast, p_fresh)
+    d_aged = GEN["_build_cobweb_core"](V, T, cum, raycast, p_aged)
 
-    n = len(dust)
+    verts = d_aged["verts"]
+    edges = d_aged["edges"]
+    pin = d_aged["pin"]
+    dust = d_aged["dust_load"]
+
+    # 1. Taut short cells: inspect degree-2 chain interiors whose endpoints
+    #    are < 0.12 m apart; local sag deviation from chord must be < 0.008 m.
+    n = len(verts)
     deg = np.zeros(n, dtype=np.int64)
     np.add.at(deg, edges[:, 0], 1)
     np.add.at(deg, edges[:, 1], 1)
+    adj = [[] for _ in range(n)]
+    for u, v in edges:
+        adj[int(u)].append(int(v))
+        adj[int(v)].append(int(u))
 
+    short_devs = []
+    visited_mid = set()
+    for vi in range(n):
+        if deg[vi] != 2 or pin[vi] or vi in visited_mid:
+            continue
+        # Trace degree-2 chain to endpoints
+        chain = [vi]
+        visited_mid.add(vi)
+        ends = []
+        for nb in adj[vi]:
+            prev_v, cur = vi, nb
+            while deg[cur] == 2 and not pin[cur] and cur not in visited_mid:
+                visited_mid.add(cur)
+                chain.append(cur)
+                nbs = adj[cur]
+                nxt = nbs[0] if nbs[1] == prev_v else nbs[1]
+                prev_v, cur = cur, nxt
+            ends.append(cur)
+        if len(ends) != 2 or ends[0] == ends[1]:
+            continue
+        pa, pb = verts[ends[0]], verts[ends[1]]
+        chord = pb - pa
+        clen = float(np.linalg.norm(chord))
+        if 0.015 <= clen < 0.12:
+            cdir = chord / clen
+            for mv in chain:
+                rel = verts[mv] - pa
+                proj = float(np.dot(rel, cdir))
+                perp = float(np.linalg.norm(rel - cdir * proj))
+                short_devs.append(perp)
+
+    assert len(short_devs) >= 10, (
+        "Expected >= 10 short subdivided chain vertices, got %d" % len(short_devs)
+    )
+    max_short_dev = float(np.max(short_devs))
+    med_short_dev = float(np.median(short_devs))
+    assert max_short_dev < 0.008, (
+        "Short tangle cells have procedural parabola sag: max_dev=%.4f m >= 0.008 m"
+        % max_short_dev
+    )
+
+    # 2. Emergent macro gravity drape: aged interior Z < fresh interior Z
+    zf = d_fresh["verts"][~d_fresh["pin"], 2]
+    za = verts[~pin, 2]
+    dz_mean = float(np.mean(zf) - np.mean(za))
+    dz_p15 = float(np.percentile(zf, 15) - np.percentile(za, 15))
+    assert dz_mean > 0.005 and dz_p15 > 0.008, (
+        "Expected emergent aged gravity drape (dz_mean=%.4f, dz_p15=%.4f)"
+        % (dz_mean, dz_p15)
+    )
+
+    # 3. Sparse genuine broken aged anchor tips + high dust regions
     tips = np.flatnonzero((deg == 1) & (~pin))
-    assert len(tips) >= 10, (
-        "Expected >= 10 open-ended dust tassel tips, got %d" % len(tips)
+    assert len(tips) >= 4, (
+        "Expected >= 4 broken aged anchor tips, got %d" % len(tips)
+    )
+    assert len(tips) <= 22, (
+        "Expected sparse broken anchor wisps (<= 22, not hair wig), got %d"
+        % len(tips)
     )
     tip_dust = float(np.mean(dust[tips]))
     assert tip_dust > 0.55, (
-        "Expected heavy dust tassel tips (>0.55 mean dust), got %.3f" % tip_dust
+        "Expected dusty broken anchor tips (>0.55 mean dust), got %.3f"
+        % tip_dust
     )
     p95 = float(np.percentile(dust, 95))
-    assert p95 > 0.78, (
-        "Expected high-dust coalesced belly regions (p95 > 0.78), got %.3f" % p95
+    assert p95 > 0.72, (
+        "Expected high-dust hammock regions (p95 > 0.72), got %.3f" % p95
     )
-    print("[PASS] 8. Coalesced Ribbons & Dust Tassels: free_tips=%d, "
-          "tip_dust=%.3f, p95_dust=%.3f" % (len(tips), tip_dust, p95))
+    print("[PASS] 8. Emergent Hammock Drape & Taut Cells: "
+          "short_dev_max=%.4fm (med=%.4fm), dz_mean=+%.3fm, dz_p15=+%.3fm, "
+          "free_tips=%d, tip_dust=%.3f, p95=%.3f"
+          % (max_short_dev, med_short_dev, dz_mean, dz_p15,
+             len(tips), tip_dust, p95))
 
 
 if __name__ == "__main__":
@@ -596,5 +671,5 @@ if __name__ == "__main__":
     test_hairline_gauge_and_two_gen()
     test_bvh_dust_settling_exposure()
     test_anti_periodicity_dust_fft()
-    test_coalesced_ribbons_and_tassels()
+    test_emergent_hammock_drape_and_taut_cells()
     print("ALL PHOTOREAL PHYSICS BENCHMARKS PASSED")

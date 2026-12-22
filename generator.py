@@ -799,9 +799,14 @@ def _build_orb_core(p):
         skew_amp = 0.0
         if kind == 'capture':
             horiz_eff = max(horiz, 0.42)
-            sag_base = 0.88 if plane == 'XZ' else 0.45
-            droop = (length * spiral_sag * sag_base * horiz_eff
-                     * rnd.uniform(0.65, 1.25))
+            r_mid = float(np.linalg.norm(0.5 * (a + b) - verts_eq[c_idx]))
+            r_frac = min(1.0, max(0.15, r_mid / max(radius, 1e-6)))
+            # Organic radial progression: inner capture spirals tauter,
+            # outer longer spans slightly heavier
+            rad_prog = 0.65 + 0.50 * r_frac
+            sag_base = 0.60 if plane == 'XZ' else 0.35
+            droop = (length * spiral_sag * sag_base * horiz_eff * rad_prog
+                     * rnd.uniform(0.70, 1.30))
             skew_amp = rnd.uniform(-0.18, 0.18)
             is_glue = 1.0
             jit_scale = 0.005
@@ -1110,7 +1115,7 @@ def _buried(co, surf, nrm, dist, clear):
 
 
 def _solve_fdm(verts, segs, pinned, q_edges, gravity_weight=0.012,
-               max_iter=160, tol=1e-6, nearest=None):
+               max_iter=160, tol=1e-6, nearest=None, vertex_weights=None):
     """Force Density Method (Schek 1974) static tension equilibrium on the
     coarse cobweb graph.
 
@@ -1118,6 +1123,10 @@ def _solve_fdm(verts, segs, pinned, q_edges, gravity_weight=0.012,
     preconditioned Conjugate Gradient in pure NumPy. Every free interior
     junction settles into force-balanced 3D Y-angles before subdivision,
     eliminating angular straight-line splits and frame-1 collapse pop.
+
+    When vertex_weights (float64 array of length n) is provided, scales
+    per-vertex downward gravity load by vertex_weights so dust-laden zones
+    pull the entire connected web downward into an emergent weighted drape.
 
     Returns (relaxed_verts, mean_residual) where mean_residual is the mean
     dimensionless net-force imbalance across free junctions.
@@ -1152,6 +1161,9 @@ def _solve_fdm(verts, segs, pinned, q_edges, gravity_weight=0.012,
         load = 0.5 * q * seg_len * gravity_weight
         np.add.at(f_grav[:, 2], ia, -load)
         np.add.at(f_grav[:, 2], ib, -load)
+        if vertex_weights is not None:
+            vw = np.asarray(vertex_weights, dtype=np.float64)
+            f_grav[:, 2] *= vw
 
     # Build RHS: gravity + pinned-neighbor pull
     B = f_grav.copy()
@@ -1464,10 +1476,10 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
 
     relocate_every = max(3, int(round(30.0 - 24.0 * p.cobweb_spread)))
     long_jump_p = 0.08 + 0.32 * p.cobweb_spread
-    # Split cobweb_steps naturally: ~16% welded coarse scaffold + Y-junctions,
-    # reallocating the rest into coalesced veil-ribbon borders, dense corner
-    # gossamer lacework, and limp dust tassels (kills hexagonal soap-film cells)
-    coarse_steps = max(14, int(round(p.cobweb_steps * 0.16)))
+    # Spend ~48% of cobweb_steps on a rich, genuinely interconnected spider-
+    # spun 3D skeleton, and the remainder on taut multi-scale interconnected
+    # micro-lacework cells inside the emergent FDM hammock drape.
+    coarse_steps = max(24, int(round(p.cobweb_steps * 0.48)))
 
     for step in range(coarse_steps):
         si = step % len(spiders)
@@ -1637,15 +1649,15 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
             add_seg(nj, nb, SILK_GUMFOOT)
             gum_added += 1
 
-    # ---- Force Density Method (FDM) static equilibrium ----
-    # Strong ~32x hierarchical continuous-strand tension: early backbone
-    # tangle strands carry much higher force density than late cross-fill
-    # (tapering steeply via (1 - u)^2.8) with zero post-FDM Laplacian smoothing
-    # so backbone lines sweep cleanly through T-tacks without 120-deg Y-forks.
-    q_frame = 4.2 * (1.0 - 0.20 * age)
+    # ---- Pass 4a: Force Density Method (FDM) clean static equilibrium ----
+    # Steep hierarchical continuous-strand tension: early backbone tangle
+    # strands carry ~23x higher force density than late cross-fill (tapering
+    # via (1 - u)^2.5) with zero Laplacian smoothing so backbone lines sweep
+    # cleanly through junctions without uniform 120-deg Voronoi hexagons.
+    q_frame = 5.0 * (1.0 - 0.15 * age)
     q_gum = 1.65 * (1.0 - 0.25 * age)
-    q_t_hi = 4.50 * (1.0 - 0.20 * age)
-    q_t_lo = 0.14 * (1.0 - 0.25 * age)
+    q_t_hi = 4.20 * (1.0 - 0.15 * age)
+    q_t_lo = 0.18 * (1.0 - 0.20 * age)
     t_ranks = [seg_rank[k] for k, c in enumerate(seg_cls) if c == SILK_TANGLE]
     r_min = min(t_ranks) if t_ranks else 0
     r_span = max((max(t_ranks) - r_min) if t_ranks else 1, 1)
@@ -1657,7 +1669,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
             q_edges[k] = q_gum
         else:
             u_rk = (seg_rank[k] - r_min) / float(r_span)
-            q_edges[k] = q_t_lo + (q_t_hi - q_t_lo) * ((1.0 - u_rk) ** 2.8)
+            q_edges[k] = q_t_lo + (q_t_hi - q_t_lo) * ((1.0 - u_rk) ** 2.5)
     grav_w = 0.012 * (1.0 + 1.5 * age)
     verts_eq, fdm_residual = _solve_fdm(
         verts, segs, pinned, q_edges, gravity_weight=grav_w, nearest=nearest
@@ -1667,6 +1679,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
     n_coarse = len(verts_eq)
     coarse_has_frame = np.zeros(n_coarse, dtype=np.bool_)
     coarse_has_tangle = np.zeros(n_coarse, dtype=np.bool_)
+    coarse_has_gum = np.zeros(n_coarse, dtype=np.bool_)
     for (ia, ib), cls in zip(segs, seg_cls):
         if cls == SILK_FRAME:
             coarse_has_frame[ia] = True
@@ -1674,255 +1687,13 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
         elif cls == SILK_TANGLE:
             coarse_has_tangle[ia] = True
             coarse_has_tangle[ib] = True
+        elif cls == SILK_GUMFOOT:
+            coarse_has_gum[ia] = True
+            coarse_has_gum[ib] = True
 
-    # ---- Parabolic catenary subdivision + mechanical attributes ----
-    # Material table per silk class:
-    #   (compliance_per_len, tear_scale, yield_strain, hysteresis,
-    #    sag_mult, rad_scale)
-    mat_table = (
-        # SILK_FRAME (major ampullate dragline: airy hairline anchor)
-        (0.000008 * (1.0 + 0.45 * age), 1.45 * (1.0 - 0.20 * age),
-         0.14, 0.55, 0.12, 0.50 + 0.04 * age),
-        # SILK_TANGLE (viscid/capture fill: ~15x softer than frame,
-        # hyper-extensible, high viscoelastic hysteresis, ultra-fine gossamer)
-        (0.000120 * (1.0 + 0.55 * age), 2.15 * (1.0 - 0.20 * age),
-         0.07, 0.72, 1.15, 0.36 + 0.10 * age),
-        # SILK_GUMFOOT (pre-tensioned trap line: taut, moderate compliance)
-        (0.000035 * (1.0 + 0.40 * age), 0.90,
-         0.10, 0.62, 0.05, 0.65 + 0.06 * age),
-    )
-
-    # Coarse junction radius scale = max incident class thickness (+4% subtle
-    # knot reinforcement at interior branching junctions)
-    coarse_rad = np.full(n_coarse, 0.36, dtype=np.float32)
-    for (ia, ib), cls in zip(segs, seg_cls):
-        r = mat_table[cls][5]
-        if r > coarse_rad[ia]:
-            coarse_rad[ia] = r
-        if r > coarse_rad[ib]:
-            coarse_rad[ib] = r
-    for i in range(n_coarse):
-        if i not in pinned and deg[i] >= 3:
-            coarse_rad[i] *= 1.04
-
-    out_verts = [verts_eq[i].copy() for i in range(n_coarse)]
-    out_pin = [i in pinned for i in range(n_coarse)]
-    out_pin_break = list(pin_break_coarse)
-    out_rad = list(coarse_rad)
-    # Slender-body drag scales inversely with radius (dusty aged webs also
-    # catch more air)
-    drag_age = 1.0 + 0.35 * age
-    out_drag = [float(drag_age / max(r, 0.25)) for r in coarse_rad]
-    # Per-vertex metadata for coalescence, BVH settling dust, and slack
-    v_cls = [-1] * n_coarse
-    v_belly = [0.0] * n_coarse
-    v_span_len = [0.0] * n_coarse
-    v_span_id = [-1] * n_coarse
-    v_horiz = [0.0] * n_coarse
-    v_tang = [np.zeros(3, dtype=np.float64) for _ in range(n_coarse)]
-    v_span_prev = [-1] * n_coarse
-    v_span_next = [-1] * n_coarse
-
-    # Compute mean incident horizontal projection for coarse junctions
-    c_h_sum = np.zeros(n_coarse, dtype=np.float64)
-    c_h_cnt = np.zeros(n_coarse, dtype=np.int32)
-    for ia, ib in segs:
-        dv = verts_eq[ib] - verts_eq[ia]
-        ln = float(np.linalg.norm(dv))
-        if ln > 1e-9:
-            hz = math.sqrt(max(1.0 - (abs(dv[2]) / ln) ** 2, 0.0))
-            c_h_sum[ia] += hz
-            c_h_sum[ib] += hz
-            c_h_cnt[ia] += 1
-            c_h_cnt[ib] += 1
-    for i in range(n_coarse):
-        if c_h_cnt[i] > 0:
-            v_horiz[i] = float(c_h_sum[i] / c_h_cnt[i])
-
-    out_edges = []
-    out_cls = []
-    out_comp = []
-    out_tear = []
-    out_yield = []
-    out_hyst = []
-    seen_edges = set()
-
-    def push_edge(u, v, cls):
-        if u == v:
-            return
-        key = (u, v) if u < v else (v, u)
-        if key in seen_edges:
-            return
-        seen_edges.add(key)
-        comp, tscale, ystr, hyst, _, _ = mat_table[cls]
-        out_edges.append((u, v))
-        out_cls.append(cls)
-        out_comp.append(comp)
-        out_tear.append(tscale)
-        out_yield.append(ystr)
-        out_hyst.append(hyst)
-
-    segn_max = max(p.cobweb_detail, 1) + 1
-    # Adaptive subdivision floor: normal spans get the full cobweb_detail + 1
-    # segments, while short junction-to-junction ties avoid millimetre slivers
-    # that create extreme mass ratios and premature tearing.
-    min_sub_len = max(p.cobweb_jump * 0.045, 0.014)
-    tangle_spans = []  # (ia, ib, length, horiz, droop, sub_ids)
-    all_sub_spans = []  # (ia, ib, sub_ids) for fast sky_open interpolation
-    for span_idx, ((ia, ib), cls) in enumerate(zip(segs, seg_cls)):
-        a, b = verts_eq[ia], verts_eq[ib]
-        dvec = b - a
-        length = float(np.linalg.norm(dvec))
-        if length < 1e-9:
-            continue
-        tang_u = dvec / length
-        segn = max(1, min(segn_max, int(length / min_sub_len)))
-        if cls == SILK_TANGLE:
-            if length >= 0.032:
-                segn = max(3, min(segn_max, int(length / min_sub_len)))
-            elif length >= 0.018:
-                segn = max(2, min(segn_max, int(length / min_sub_len)))
-        # Horizontal projection: vertical gumfoot lines do not sag sideways
-        vz = abs(dvec[2]) / length
-        horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
-        sag_mult = mat_table[cls][4]
-        rad_c = mat_table[cls][5]
-        droop = (length * p.cobweb_sag * sag_mult * horiz
-                 * (0.45 + 0.85 * age) * rnd.uniform(0.55, 1.15))
-
-        prev = ia
-        sub_ids = []
-        for s in range(1, segn):
-            t = s / segn
-            belly = 4.0 * t * (1.0 - t)
-            co = a + dvec * t
-            # Small-sag catenary parabola 4*t*(1-t)
-            co[2] -= belly * droop
-            if p.jitter > 0.0:
-                co += (np.array([rnd.uniform(-1.0, 1.0) for _ in range(3)])
-                       * p.jitter * 0.015 * length * (0.35 + 0.65 * sag_mult))
-            vi = len(out_verts)
-            out_verts.append(co)
-            out_pin.append(False)
-            out_pin_break.append(0.0)
-            out_rad.append(rad_c)
-            out_drag.append(float(drag_age / max(rad_c, 0.25)))
-            v_cls.append(cls)
-            v_belly.append(belly)
-            v_span_len.append(length * horiz)
-            v_span_id.append(span_idx)
-            v_horiz.append(horiz)
-            v_tang.append(tang_u)
-            v_span_prev.append(prev if prev >= n_coarse else -1)
-            v_span_next.append(-1)
-            if prev >= n_coarse:
-                v_span_next[prev] = vi
-            sub_ids.append(vi)
-            push_edge(prev, vi, cls)
-            prev = vi
-        push_edge(prev, ib, cls)
-        if sub_ids:
-            all_sub_spans.append((ia, ib, sub_ids))
-        if cls == SILK_TANGLE and len(sub_ids) >= 2:
-            tangle_spans.append((ia, ib, length, horiz, droop, sub_ids))
-
-    verts_arr = np.asarray(out_verts, dtype=np.float64)
-    n_out = len(verts_arr)
+    # ---- Physical BVH sky-exposure + warped 3D noise helpers ----
     dust_rnd = random.Random(int(p.seed) * 7919 + 137)
 
-    # ---- 1. Partial strand coalescence (organic silk bundling) ----
-    # On aged webs (age >= 0.25), nearby roughly-aligned interior SILK_TANGLE
-    # vertices from different parent spans pull smoothly together into loose
-    # multi-strand gossamer ribbons with organic V-splits.
-    if age >= 0.25 and n_out > n_coarse:
-        tangle_int = [
-            i for i in range(n_coarse, n_out)
-            if v_cls[i] == SILK_TANGLE and not out_pin[i]
-        ]
-        max_pairs = min(120, int(len(tangle_int) * 0.12 * age))
-        if max_pairs > 0 and len(tangle_int) >= 2:
-            cell = 0.045
-            inv_cell = 1.0 / cell
-            grid_hash = {}
-            for u in tangle_int:
-                key = (
-                    int(math.floor(verts_arr[u, 0] * inv_cell)),
-                    int(math.floor(verts_arr[u, 1] * inv_cell)),
-                    int(math.floor(verts_arr[u, 2] * inv_cell)),
-                )
-                bkt = grid_hash.get(key)
-                if bkt is None:
-                    grid_hash[key] = [u]
-                else:
-                    bkt.append(u)
-
-            order = list(tangle_int)
-            dust_rnd.shuffle(order)
-            used_coal = set()
-            alpha_base = 0.28 * age
-            min_sep = 0.0020
-            pairs_done = 0
-            for u in order:
-                if pairs_done >= max_pairs:
-                    break
-                if u in used_coal:
-                    continue
-                pu = verts_arr[u]
-                tu = v_tang[u]
-                su = v_span_id[u]
-                cx = int(math.floor(pu[0] * inv_cell))
-                cy = int(math.floor(pu[1] * inv_cell))
-                cz = int(math.floor(pu[2] * inv_cell))
-                best_v = -1
-                best_d2 = 0.042 * 0.042
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        for dz in (-1, 0, 1):
-                            bkt = grid_hash.get((cx + dx, cy + dy, cz + dz))
-                            if not bkt:
-                                continue
-                            for v in bkt:
-                                if v in used_coal or v_span_id[v] == su:
-                                    continue
-                                diff = verts_arr[v] - pu
-                                d2 = float(diff[0] * diff[0]
-                                           + diff[1] * diff[1]
-                                           + diff[2] * diff[2])
-                                if d2 < 0.008 * 0.008 or d2 > best_d2:
-                                    continue
-                                if abs(float(np.dot(tu, v_tang[v]))) > 0.72:
-                                    best_d2 = d2
-                                    best_v = v
-                if best_v < 0:
-                    continue
-                v = best_v
-                pv = verts_arr[v]
-                dist = math.sqrt(best_d2)
-                alpha_eff = min(
-                    alpha_base,
-                    max(0.0, 1.0 - min_sep / max(dist, 1e-6)),
-                )
-                mid = 0.5 * (pu + pv)
-                shift = (mid - pu) * alpha_eff
-                verts_arr[u] += shift
-                verts_arr[v] -= shift
-                used_coal.add(u)
-                used_coal.add(v)
-                for nb in (v_span_prev[u], v_span_next[u]):
-                    if nb >= n_coarse and nb not in used_coal:
-                        verts_arr[nb] += 0.5 * shift
-                        used_coal.add(nb)
-                for nb in (v_span_prev[v], v_span_next[v]):
-                    if nb >= n_coarse and nb not in used_coal:
-                        verts_arr[nb] -= 0.5 * shift
-                        used_coal.add(nb)
-                pairs_done += 1
-
-    # ---- 2. Physical BVH downward-settling + warped 3D noise dust field ----
-    # Pixar SIGGRAPH 2019 Sec. 1.2: upward sky-exposure rays against scene
-    # geometry, horizontal catch projection, catenary belly pooling, and
-    # domain-warped 2-octave quintic-Hermite 3D smooth value noise (zero
-    # spherical blob periodicity).
     def _vnoise3(pts, s_val):
         ip = np.floor(pts).astype(np.int64)
         fp = pts - ip
@@ -1966,36 +1737,315 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                 + 0.35 * _vnoise3(Q * 2.03 + np.array([13.7, 7.1, 19.3]),
                                   s_val + 67))
 
+    up_dirs = []
+    for k_ray in range(4):
+        phi = k_ray * (0.5 * math.pi) + dust_rnd.uniform(0.0, 0.5 * math.pi)
+        theta = dust_rnd.uniform(0.10, 0.60)
+        up_dirs.append(np.array([
+            math.sin(theta) * math.cos(phi),
+            math.sin(theta) * math.sin(phi),
+            math.cos(theta),
+        ], dtype=np.float64))
+
+    def eval_sky(pt):
+        acc = 0.0
+        for d_up in up_dirs:
+            hit = raycast(pt + d_up * 2e-3, d_up, 0.65)
+            if hit is None:
+                acc += 1.0
+            else:
+                hd = float(np.linalg.norm(
+                    np.asarray(hit[0], dtype=np.float64) - pt
+                ))
+                acc += min(hd / 0.65, 1.0)
+        return acc * 0.25
+
+    def _coarse_horiz_arr(v_pos):
+        h_sum = np.zeros(len(v_pos), dtype=np.float64)
+        h_cnt = np.zeros(len(v_pos), dtype=np.int32)
+        for ia, ib in segs:
+            dv = v_pos[ib] - v_pos[ia]
+            ln = float(np.linalg.norm(dv))
+            if ln > 1e-9:
+                hz = math.sqrt(max(1.0 - (abs(dv[2]) / ln) ** 2, 0.0))
+                h_sum[ia] += hz
+                h_sum[ib] += hz
+                h_cnt[ia] += 1
+                h_cnt[ib] += 1
+        out_h = np.zeros(len(v_pos), dtype=np.float64)
+        nz = h_cnt > 0
+        out_h[nz] = h_sum[nz] / h_cnt[nz]
+        return out_h
+
+    age_drive = 0.06 + 0.94 * (max(age, 0.0) ** 0.55)
+    ambient_floor = 0.28 * age_drive
+
+    # ---- Pass 4b: Coarse dust + aged coherent sheet detachment + weighted FDM drape ----
+    # Sag is emergent at the macro scale from dust weight and real anchor
+    # detachment on the interconnected skeleton, keeping individual cells taut.
+    pinned_active = set(pinned)
+    detached_deg1 = []
+    if n_coarse > 0 and age > 0.05:
+        c_sky0 = np.array([eval_sky(verts_eq[i]) for i in range(n_coarse)],
+                          dtype=np.float64)
+        c_hz0 = _coarse_horiz_arr(verts_eq)
+        c_wn0 = _warped_noise3(verts_eq, int(p.seed) * 31 + 7)
+        c_wns0 = np.clip((c_wn0 - 0.36) / 0.36, 0.0, 1.0)
+        c_wns0 = c_wns0 * c_wns0 * (3.0 - 2.0 * c_wns0)
+        coarse_dust_est = np.zeros(n_coarse, dtype=np.float64)
+        for i in range(n_coarse):
+            if coarse_has_frame[i] or coarse_has_gum[i]:
+                coarse_dust_est[i] = 0.06 * age_drive
+            else:
+                stl = (0.12 + 0.88 * float(c_sky0[i])) * (0.18 + 0.82 * float(c_hz0[i]))
+                ptc = 0.28 + 0.72 * float(c_wns0[i])
+                coarse_dust_est[i] = min(0.95, (0.28 + 0.72 * stl * ptc) * age_drive)
+
+        q_drape = q_edges.copy()
+        if age >= 0.30:
+            # Build coarse adjacency for component-anchoring safety checks
+            c_adj = [[] for _ in range(n_coarse)]
+            for k_e, (ia, ib) in enumerate(segs):
+                c_adj[ia].append((ib, k_e))
+                c_adj[ib].append((ia, k_e))
+
+            sec_pins = [
+                i for i in pinned
+                if pin_break_coarse[i] > 0.0
+                and not coarse_has_frame[i]
+                and not coarse_has_gum[i]
+                and coarse_has_tangle[i]
+            ]
+            if sec_pins:
+                z_lo_d = float(verts_eq[:, 2].min())
+                z_sp_d = max(float(verts_eq[:, 2].max()) - z_lo_d, 1e-6)
+                z_cut_d = z_lo_d + 0.72 * z_sp_d
+                zone_cands = [i for i in sec_pins if verts_eq[i, 2] <= z_cut_d]
+                if not zone_cands:
+                    zone_cands = list(sec_pins)
+                n_zones = 2 if (age >= 0.55 and len(zone_cands) >= 6) else 1
+                zone_seeds = [verts_eq[dust_rnd.choice(zone_cands)]
+                              for _ in range(n_zones)]
+
+                def _zone_dist(vi):
+                    pt = verts_eq[vi]
+                    return min(float(np.linalg.norm(pt - zs))
+                               for zs in zone_seeds)
+
+                sec_pins.sort(key=_zone_dist)
+                n_detach = max(
+                    1,
+                    int(round(len(sec_pins)
+                              * dust_rnd.uniform(0.18, 0.32) * age)),
+                )
+
+                def _remains_anchored(start_v, active_set, disabled_edges):
+                    if start_v in active_set:
+                        return True
+                    vis = {start_v}
+                    stack = [start_v]
+                    while stack:
+                        cur = stack.pop()
+                        for nb_v, ke in c_adj[cur]:
+                            if ke in disabled_edges or nb_v in vis:
+                                continue
+                            if nb_v in active_set:
+                                return True
+                            vis.add(nb_v)
+                            stack.append(nb_v)
+                    return False
+
+                disabled_e = set()
+                detached_cnt = 0
+                for vp in sec_pins:
+                    if detached_cnt >= n_detach:
+                        break
+                    if vp not in pinned_active:
+                        continue
+                    inc = [(nb_v, ke) for nb_v, ke in c_adj[vp]
+                           if ke not in disabled_e]
+                    if not inc:
+                        continue
+                    pinned_active.remove(vp)
+                    local_dis = set(disabled_e)
+                    is_deg1 = (len(inc) == 1)
+                    if is_deg1:
+                        local_dis.add(inc[0][1])
+                    safe = all(
+                        _remains_anchored(nb_v, pinned_active, local_dis)
+                        for nb_v, _ in inc
+                    )
+                    if not safe:
+                        pinned_active.add(vp)
+                        continue
+                    pin_break_coarse[vp] = 0.0
+                    detached_cnt += 1
+                    if is_deg1:
+                        nb_v, ke = inc[0]
+                        orig_l = float(np.linalg.norm(
+                            verts_eq[vp] - verts_eq[nb_v]
+                        ))
+                        q_drape[ke] = 0.0
+                        disabled_e.add(ke)
+                        detached_deg1.append((vp, nb_v, orig_l))
+
+        # Weighted FDM gravity-drape relaxation: dust-heavy interior zones
+        # pull the entire interconnected net downward into a unified hammock.
+        vw = np.ones(n_coarse, dtype=np.float64)
+        for i in range(n_coarse):
+            if not coarse_has_frame[i] and not coarse_has_gum[i]:
+                vw[i] = 1.0 + 3.5 * float(coarse_dust_est[i]) * age
+        drape_grav = 0.030 * (0.4 + 2.2 * age)
+        verts_eq, _ = _solve_fdm(
+            verts_eq, segs, pinned_active, q_drape,
+            gravity_weight=drape_grav, nearest=nearest, vertex_weights=vw,
+        )
+
+        # Position naturally detached deg-1 anchors hanging cleanly below
+        # their slumped sheet-edge junction as short severed anchor wisps.
+        for vp, nb_v, orig_l in detached_deg1:
+            w_len = min(0.14, max(0.04, 0.45 * orig_l))
+            dx = dust_rnd.uniform(-0.14, 0.14) * w_len
+            dy = dust_rnd.uniform(-0.14, 0.14) * w_len
+            co = verts_eq[nb_v] + np.array([dx, dy, -w_len], dtype=np.float64)
+            if nearest is not None:
+                hit = nearest(co)
+                if hit is not None:
+                    surf, nrm, dist = hit
+                    if _buried(co, surf, nrm, dist, 2e-3):
+                        co = surf + nrm * 2e-3
+            verts_eq[vp] = co
+
+    detached_deg1_set = {vp for vp, _, _ in detached_deg1}
+
+    # ---- Pass 6: Minimal physical subdivision + mechanical attributes ----
+    # Short spans (< 0.12 m) stay completely taut and straight (droop = 0.0);
+    # only long unbraced spans carry a subtle self-weight bow. Macro sag comes
+    # emergently from Pass 4b weighted FDM + live XPBD gravity.
+    mat_table = (
+        # SILK_FRAME (major ampullate dragline: airy hairline anchor)
+        (0.000008 * (1.0 + 0.45 * age), 1.45 * (1.0 - 0.20 * age),
+         0.14, 0.55, 0.08, 0.50 + 0.04 * age),
+        # SILK_TANGLE (viscid/capture fill: ~15x softer than frame,
+        # hyper-extensible, high viscoelastic hysteresis, ultra-fine gossamer)
+        (0.000120 * (1.0 + 0.55 * age), 2.15 * (1.0 - 0.20 * age),
+         0.07, 0.72, 0.85, 0.32 + 0.08 * age),
+        # SILK_GUMFOOT (pre-tensioned trap line: taut, moderate compliance)
+        (0.000035 * (1.0 + 0.40 * age), 0.90,
+         0.10, 0.62, 0.04, 0.62 + 0.05 * age),
+    )
+
+    coarse_rad = np.full(n_coarse, 0.32, dtype=np.float32)
+    for (ia, ib), cls in zip(segs, seg_cls):
+        r = mat_table[cls][5]
+        if r > coarse_rad[ia]:
+            coarse_rad[ia] = r
+        if r > coarse_rad[ib]:
+            coarse_rad[ib] = r
+    for i in range(n_coarse):
+        if i not in pinned_active and deg[i] >= 3:
+            coarse_rad[i] *= 1.04
+
+    out_verts = [verts_eq[i].copy() for i in range(n_coarse)]
+    out_pin = [i in pinned_active for i in range(n_coarse)]
+    out_pin_break = list(pin_break_coarse)
+    out_rad = list(coarse_rad)
+    drag_age = 1.0 + 0.35 * age
+    out_drag = [float(drag_age / max(r, 0.25)) for r in coarse_rad]
+
+    v_cls = [-1] * n_coarse
+    v_belly = [0.0] * n_coarse
+    v_span_id = [-1] * n_coarse
+    v_horiz = list(_coarse_horiz_arr(verts_eq))
+
+    out_edges = []
+    out_cls = []
+    out_comp = []
+    out_tear = []
+    out_yield = []
+    out_hyst = []
+    seen_edges = set()
+
+    def push_edge(u, v, cls):
+        if u == v:
+            return
+        key = (u, v) if u < v else (v, u)
+        if key in seen_edges:
+            return
+        seen_edges.add(key)
+        comp, tscale, ystr, hyst, _, _ = mat_table[cls]
+        out_edges.append((u, v))
+        out_cls.append(cls)
+        out_comp.append(comp)
+        out_tear.append(tscale)
+        out_yield.append(ystr)
+        out_hyst.append(hyst)
+
+    segn_max = max(p.cobweb_detail, 1) + 1
+    min_sub_len = max(p.cobweb_jump * 0.055, 0.022)
+    all_sub_spans = []
+    tangle_rim_cands = []
+    for span_idx, ((ia, ib), cls) in enumerate(zip(segs, seg_cls)):
+        a, b = verts_eq[ia], verts_eq[ib]
+        dvec = b - a
+        length = float(np.linalg.norm(dvec))
+        if length < 1e-9:
+            continue
+        segn = max(1, min(segn_max, int(length / min_sub_len)))
+        if cls == SILK_TANGLE and length >= 0.12:
+            segn = max(4, min(segn_max, int(length / min_sub_len)))
+        vz = abs(dvec[2]) / length
+        horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
+        sag_mult = mat_table[cls][4]
+        rad_c = mat_table[cls][5]
+        # Zero per-edge procedural sag on short spans (< 0.12 m); only subtle
+        # self-weight bow on long unbraced spans
+        if length < 0.12 or ia in detached_deg1_set or ib in detached_deg1_set:
+            droop = 0.0
+        else:
+            droop = ((length - 0.12) * p.cobweb_sag * sag_mult * horiz
+                     * (0.18 + 0.35 * age) * rnd.uniform(0.60, 1.10))
+
+        prev = ia
+        sub_ids = []
+        for s in range(1, segn):
+            t = s / segn
+            belly = 4.0 * t * (1.0 - t)
+            co = a + dvec * t
+            co[2] -= belly * droop
+            if p.jitter > 0.0 and length >= 0.12:
+                co += (np.array([rnd.uniform(-1.0, 1.0) for _ in range(3)])
+                       * p.jitter * 0.004 * length * (0.35 + 0.65 * sag_mult))
+            vi = len(out_verts)
+            out_verts.append(co)
+            out_pin.append(False)
+            out_pin_break.append(0.0)
+            out_rad.append(rad_c)
+            out_drag.append(float(drag_age / max(rad_c, 0.25)))
+            v_cls.append(cls)
+            v_belly.append(belly)
+            v_span_id.append(span_idx)
+            v_horiz.append(horiz)
+            sub_ids.append(vi)
+            push_edge(prev, vi, cls)
+            prev = vi
+        push_edge(prev, ib, cls)
+        if sub_ids:
+            all_sub_spans.append((ia, ib, sub_ids))
+        if (cls == SILK_TANGLE and length >= 0.12 and len(sub_ids) >= 2
+                and ia not in detached_deg1_set
+                and ib not in detached_deg1_set):
+            tangle_rim_cands.append((ia, ib, length, horiz, sub_ids))
+
+    verts_arr = np.asarray(out_verts, dtype=np.float64)
+    n_out = len(verts_arr)
     out_dust = np.zeros(n_out, dtype=np.float32)
     out_slack = [0.0] * n_out
+    attach_cnt = {}
 
     if n_out > 0:
-        # 4 deterministic jittered upward rays in a 35-deg cone off +Z
-        up_dirs = []
-        for k_ray in range(4):
-            phi = k_ray * (0.5 * math.pi) + dust_rnd.uniform(0.0, 0.5 * math.pi)
-            theta = dust_rnd.uniform(0.10, 0.60)
-            up_dirs.append(np.array([
-                math.sin(theta) * math.cos(phi),
-                math.sin(theta) * math.sin(phi),
-                math.cos(theta),
-            ], dtype=np.float64))
-
-        def eval_sky(pt):
-            acc = 0.0
-            for d_up in up_dirs:
-                hit = raycast(pt + d_up * 2e-3, d_up, 0.65)
-                if hit is None:
-                    acc += 1.0
-                else:
-                    hd = float(np.linalg.norm(
-                        np.asarray(hit[0], dtype=np.float64) - pt
-                    ))
-                    acc += min(hd / 0.65, 1.0)
-            return acc * 0.25
-
-        # Evaluate sky_open on coarse junctions + every 2nd interior vertex
-        # and linearly interpolate intermediate interior points along each span
+        # Evaluate physical sky_open on coarse junctions + every 2nd interior
+        # vertex and interpolate along each span
         sky_open = np.ones(n_out, dtype=np.float64)
         for i in range(n_coarse):
             sky_open[i] = eval_sky(verts_arr[i])
@@ -2021,8 +2071,6 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
         wn_s = np.clip((wn - 0.36) / 0.36, 0.0, 1.0)
         wn_s = wn_s * wn_s * (3.0 - 2.0 * wn_s)
 
-        age_drive = 0.06 + 0.94 * (max(age, 0.0) ** 0.55)
-        ambient_floor = 0.30 * age_drive
         for i in range(n_out):
             sk = float(sky_open[i])
             hz = float(v_horiz[i])
@@ -2032,7 +2080,9 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
             jitter_d = dust_rnd.uniform(0.94, 1.06)
 
             if i < n_coarse:
-                if i in pinned:
+                if i in detached_deg1_set:
+                    val = min(0.95, (0.68 + 0.26 * sk) * age_drive * jitter_d)
+                elif i in pinned_active:
                     raw = (0.01 + 0.08 * settle * patch) * age_drive
                     val = min(raw * jitter_d, 0.14)
                 elif coarse_has_frame[i]:
@@ -2040,25 +2090,25 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                     raw = (0.01 + 0.13 * settle * patch) * knot_b * age_drive
                     val = min(raw * jitter_d, 0.16)
                 elif deg[i] >= 3:
-                    # Sheltered old corners gather steady ambient dust while
-                    # sky-exposed knots build heavier settling peaks
-                    raw = (0.30 + 0.66 * settle * patch) * age_drive
-                    val = min(raw * jitter_d, 0.92)
+                    raw = (0.28 + 0.68 * settle * patch) * age_drive
+                    val = min(raw * jitter_d, 0.94)
                 else:
-                    raw = (0.28 + 0.56 * settle * patch) * age_drive
-                    val = min(raw * jitter_d, 0.84)
+                    raw = (0.26 + 0.58 * settle * patch) * age_drive
+                    val = min(raw * jitter_d, 0.88)
             else:
                 cls = v_cls[i]
                 belly = float(v_belly[i])
                 if cls == SILK_TANGLE:
                     belly_pk = belly * math.sqrt(max(belly, 0.0))
-                    raw = ((0.30 + 0.78 * settle * (0.35 + 0.65 * belly)
-                            * patch + 0.14 * belly_pk * settle * ns_v * age)
+                    raw = ((0.28 + 0.80 * settle * (0.35 + 0.65 * belly)
+                            * patch + 0.16 * belly_pk * settle * ns_v * age)
                            * age_drive)
-                    val = min(max(raw * jitter_d, ambient_floor * 0.94), 0.96)
+                    val = min(max(raw * jitter_d, ambient_floor * 0.92), 0.96)
                     if not out_pin[i]:
                         out_slack[i] = float(
-                            min(1.0, max(0.0, belly * (0.35 + 0.65 * age)))
+                            min(1.0, max(0.0,
+                                         (0.28 + 0.45 * belly)
+                                         * (0.35 + 0.65 * age)))
                         )
                 elif cls == SILK_FRAME:
                     raw = ((0.01 + 0.14 * settle * (0.40 + 0.60 * belly)
@@ -2069,728 +2119,587 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                     val = min(raw * jitter_d, 0.18)
             out_dust[i] = float(max(0.0, val))
 
-        # ---- Localized asymmetric point-loaded V/teardrop catenary sag ----
-        # Dusty aged spans develop off-center dust-clot weight cusps rather
-        # than textbook symmetric parabolas.
-        if age > 0.0 and tangle_spans:
-            for ia, ib, s_len, s_horiz, s_droop, sub_ids in tangle_spans:
-                k_sub = len(sub_ids)
-                if k_sub < 1:
-                    continue
-                d_vals = [float(out_dust[vi]) for vi in sub_ids]
-                best_k = int(np.argmax(d_vals))
-                dust_pk = d_vals[best_k]
-                t_best = (best_k + 1) / float(k_sub + 1)
-                t_p = min(0.74, max(0.26,
-                                    0.65 * t_best
-                                    + 0.35 * dust_rnd.uniform(0.30, 0.70)))
-                # Concentrate extra dust right at the heavy teardrop cusp
-                pk_vi = sub_ids[best_k]
-                out_dust[pk_vi] = float(
-                    min(0.98, out_dust[pk_vi] + 0.14 * age * dust_pk)
-                )
-                lh = s_len * s_horiz
-                for idx_s, vi in enumerate(sub_ids):
-                    if out_pin[vi]:
-                        continue
-                    t = (idx_s + 1) / float(k_sub + 1)
-                    base_d = float(v_belly[vi]) * float(out_dust[vi]) * age * lh * 0.24
-                    cusp_w = (t / t_p) if t < t_p else ((1.0 - t) / (1.0 - t_p))
-                    cusp_d = (cusp_w ** 1.35) * dust_pk * age * lh * 0.24
-                    verts_arr[vi, 2] -= (base_d + cusp_d)
+        # ---- Pass 5: Localized 3-wave dense taut corner sheet-lacework ----
+        # Picks 2-3 localized dense pocket/hammock focus zones and builds a
+        # 3-wave interconnected polygonal membrane (5a -> 5b -> 5c) inside
+        # corners and draped hammocks while leaving open space airy. Every
+        # short cell (< 0.12 m) stays strictly taut and straight (droop = 0.0).
+        lace_interior_ids = []
+        lace_pool = []
+        if n_out > n_coarse:
+            n_lace = max(
+                240, int(min(p.cobweb_steps, 600) * (1.10 + 0.85 * age))
+            )
+            lace_pool = [
+                i for i in range(n_coarse, len(v_cls))
+                if v_cls[i] in (SILK_TANGLE, SILK_FRAME) and not out_pin[i]
+            ]
+            lace_pool.extend(
+                i for i in range(n_coarse)
+                if i not in pinned_active
+                and i not in detached_deg1_set
+                and coarse_has_tangle[i]
+                and deg[i] <= 3
+            )
+            if len(lace_pool) >= 4:
+                l_cell = 0.22
+                inv_lc = 1.0 / l_cell
+                l_hash = {}
+                for u in lace_pool:
+                    key = (
+                        int(math.floor(verts_arr[u, 0] * inv_lc)),
+                        int(math.floor(verts_arr[u, 1] * inv_lc)),
+                        int(math.floor(verts_arr[u, 2] * inv_lc)),
+                    )
+                    bkt = l_hash.get(key)
+                    if bkt is None:
+                        l_hash[key] = [u]
+                    else:
+                        bkt.append(u)
 
-        # ---- Multi-filament coalesced veil-ribbon borders (attic signature) ----
-        # Pick top ~18-22% longest/lowest-sagging tangle spans (12..22 masters)
-        # and weave 2-4 tightly bundled companion micro-filaments (1.5-4.5 mm
-        # offset with subtle helical twist along the belly) that fan outward
-        # into 15-50 mm V-splits toward beam/anchor attachments.
-        ribbon_verts_pool = []
-        ribbon_spans_meta = []
-        attach_cnt = {}
-        if age >= 0.20 and tangle_spans:
+                z_lo_l = float(verts_arr[:, 2].min())
+                z_sp_l = max(float(verts_arr[:, 2].max()) - z_lo_l, 1e-6)
+
+                # Select 2-3 localized dense pocket/hammock focus zones
+                n_focus = 3 if len(lace_pool) >= 40 else 2
+                focus_scored = []
+                for u in lace_pool:
+                    key = (
+                        int(math.floor(verts_arr[u, 0] * inv_lc)),
+                        int(math.floor(verts_arr[u, 1] * inv_lc)),
+                        int(math.floor(verts_arr[u, 2] * inv_lc)),
+                    )
+                    dc = min(float(len(l_hash[key])), 14.0)
+                    sh = 1.0 + 0.80 * (1.0 - float(sky_open[u]))
+                    lw = 1.0 + 0.90 * (
+                        1.0 - (float(verts_arr[u, 2]) - z_lo_l) / z_sp_l
+                    )
+                    focus_scored.append((dc * max(sh, lw), u))
+                focus_scored.sort(key=lambda x: x[0], reverse=True)
+                focus_centers = []
+                min_fsep = max(0.24 * diag, 0.25)
+                for _sc, u_f in focus_scored:
+                    pt_f = verts_arr[u_f]
+                    if all(float(np.linalg.norm(pt_f - fc)) >= min_fsep
+                           for fc in focus_centers):
+                        focus_centers.append(pt_f)
+                        if len(focus_centers) >= n_focus:
+                            break
+                if not focus_centers:
+                    focus_centers.append(verts_arr[focus_scored[0][1]])
+                zone_r = max(0.22 * diag, 0.28)
+                inv_zr2 = 1.0 / (zone_r * zone_r)
+
+                focus_weights = []
+                drape_weights = []
+                for u in lace_pool:
+                    pt_u = verts_arr[u]
+                    key = (
+                        int(math.floor(pt_u[0] * inv_lc)),
+                        int(math.floor(pt_u[1] * inv_lc)),
+                        int(math.floor(pt_u[2] * inv_lc)),
+                    )
+                    dens_c = min(float(len(l_hash[key])), 14.0)
+                    shelt = 1.0 + 0.70 * (1.0 - float(sky_open[u]))
+                    low_w = 1.0 + 0.85 * (
+                        1.0 - (float(pt_u[2]) - z_lo_l) / z_sp_l
+                    )
+                    d2_min = min(
+                        float(np.sum((pt_u - fc) ** 2))
+                        for fc in focus_centers
+                    )
+                    z_prox = math.exp(-d2_min * inv_zr2)
+                    focus_weights.append(
+                        dens_c * (0.20 + 3.40 * z_prox) * shelt
+                    )
+                    drape_weights.append(
+                        dens_c * (0.30 + 2.20 * z_prox) * low_w
+                    )
+                fw_cum = np.cumsum(np.asarray(focus_weights, dtype=np.float64))
+                dw_cum = np.cumsum(np.asarray(drape_weights, dtype=np.float64))
+                acc_fw = float(fw_cum[-1]) if len(fw_cum) else 1.0
+                acc_dw = float(dw_cum[-1]) if len(dw_cum) else 1.0
+
+                lace_verts = []
+                lace_sky = []
+                lace_horiz = []
+                lace_belly = []
+                lace_5a_meta = []  # (vi, u_parent, v_parent, co)
+                n_5a = int(round(n_lace * 0.40))
+                added_5a = 0
+
+                # (5a) Primary taut cross-threads (0.03..0.22 m, rad 0.13..0.21,
+                # 1-2 segments, droop = 0.0 below 0.12 m, zero lat_bow)
+                for _ in range(n_5a * 10):
+                    if added_5a >= n_5a:
+                        break
+                    if dust_rnd.random() < 0.75:
+                        idx_u = int(np.searchsorted(
+                            fw_cum, dust_rnd.random() * acc_fw
+                        ))
+                    else:
+                        idx_u = int(np.searchsorted(
+                            dw_cum, dust_rnd.random() * acc_dw
+                        ))
+                    if idx_u >= len(lace_pool):
+                        idx_u = len(lace_pool) - 1
+                    u_att = lace_pool[idx_u]
+                    if attach_cnt.get(u_att, 0) >= 3:
+                        continue
+                    pa = verts_arr[u_att]
+                    su = v_span_id[u_att] if u_att < len(v_span_id) else -1
+                    cx = int(math.floor(pa[0] * inv_lc))
+                    cy = int(math.floor(pa[1] * inv_lc))
+                    cz = int(math.floor(pa[2] * inv_lc))
+                    cands = []
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            for dz in (-1, 0, 1):
+                                bkt = l_hash.get((cx + dx, cy + dy, cz + dz))
+                                if not bkt:
+                                    continue
+                                for vc in bkt:
+                                    if vc == u_att or attach_cnt.get(vc, 0) >= 3:
+                                        continue
+                                    sv = (v_span_id[vc]
+                                          if vc < len(v_span_id) else -2)
+                                    if su >= 0 and sv == su:
+                                        continue
+                                    ek = (u_att, vc) if u_att < vc else (vc, u_att)
+                                    if ek in seen_edges:
+                                        continue
+                                    diff = verts_arr[vc] - pa
+                                    d2 = float(diff[0] * diff[0]
+                                               + diff[1] * diff[1]
+                                               + diff[2] * diff[2])
+                                    if 0.03 * 0.03 <= d2 <= 0.22 * 0.22:
+                                        cands.append((d2, vc))
+                    if not cands:
+                        continue
+                    cands.sort(key=lambda x: x[0])
+                    pick_k = dust_rnd.randrange(min(len(cands), 5))
+                    v_att = cands[pick_k][1]
+                    pb = verts_arr[v_att]
+                    fvec = pb - pa
+                    flen = float(np.linalg.norm(fvec))
+                    if flen < 0.03:
+                        continue
+                    vz = abs(fvec[2]) / flen
+                    horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
+                    l_rad = dust_rnd.uniform(0.13, 0.21)
+                    l_drag = float(drag_age / max(l_rad, 0.25))
+
+                    attach_cnt[u_att] = attach_cnt.get(u_att, 0) + 1
+                    attach_cnt[v_att] = attach_cnt.get(v_att, 0) + 1
+
+                    if flen >= 0.050:
+                        droop_l = (0.0 if flen < 0.12
+                                   else min(0.012 * flen,
+                                            (flen - 0.12) * 0.04 * horiz))
+                        co = 0.5 * (pa + pb)
+                        co[2] -= droop_l
+                        if nearest is not None:
+                            hit = nearest(co)
+                            if hit is not None:
+                                surf, nrm, dist = hit
+                                if _buried(co, surf, nrm, dist, 2e-3):
+                                    co = surf + nrm * 2e-3
+                        sk_m = 0.5 * (float(sky_open[u_att])
+                                      + float(sky_open[v_att]))
+                        vi = n_out + len(lace_verts)
+                        lace_verts.append(co)
+                        lace_sky.append(sk_m)
+                        lace_horiz.append(horiz)
+                        lace_belly.append(0.85)
+                        lace_interior_ids.append(vi)
+                        lace_5a_meta.append((vi, u_att, v_att, co))
+                        out_pin.append(False)
+                        out_pin_break.append(0.0)
+                        out_rad.append(l_rad)
+                        out_drag.append(l_drag)
+                        out_slack.append(
+                            float(min(1.0, (0.30 + 0.35 * age)
+                                      * (0.45 + 0.55 * age)))
+                        )
+                        push_edge(u_att, vi, SILK_TANGLE)
+                        push_edge(vi, v_att, SILK_TANGLE)
+                    else:
+                        push_edge(u_att, v_att, SILK_TANGLE)
+                    added_5a += 1
+
+                if lace_verts:
+                    lv_arr = np.asarray(lace_verts, dtype=np.float64)
+                    wn_l = _warped_noise3(lv_arr, int(p.seed) * 31 + 7)
+                    wn_ls = np.clip((wn_l - 0.36) / 0.36, 0.0, 1.0)
+                    wn_ls = wn_ls * wn_ls * (3.0 - 2.0 * wn_ls)
+                    lace_dust = np.zeros(len(lace_verts), dtype=np.float32)
+                    for li in range(len(lace_verts)):
+                        sk = float(lace_sky[li])
+                        hz = float(lace_horiz[li])
+                        settle = (0.12 + 0.88 * sk) * (0.18 + 0.82 * hz)
+                        ns_v = float(wn_ls[li])
+                        patch = 0.28 + 0.72 * ns_v
+                        b_k = float(lace_belly[li])
+                        jitter_d = dust_rnd.uniform(0.94, 1.06)
+                        raw = ((0.27 + 0.84 * settle * (0.40 + 0.60 * b_k)
+                                * patch + 0.14 * settle * ns_v * age)
+                               * age_drive)
+                        lace_dust[li] = float(
+                            min(max(raw * jitter_d, ambient_floor * 0.88), 0.96)
+                        )
+                    verts_arr = np.concatenate([verts_arr, lv_arr], axis=0)
+                    out_dust = np.concatenate([out_dust, lace_dust], axis=0)
+                    n_out = len(verts_arr)
+
+                # (5b) Secondary taut micro-weft (0.02..0.10 m, rad 0.11..0.18,
+                # droop = 0.0): connects 5a midpoints to nearby 5a midpoints
+                # and spawns straight collinear midpoints for Pass 5c nesting.
+                n_5b = int(round(n_lace * 0.25))
+                lace_5b_meta = []
+                b_verts = []
+                b_dust = []
+                if n_5b > 0 and len(lace_5a_meta) >= 4:
+                    w_cell = 0.105
+                    inv_wc = 1.0 / w_cell
+                    w_hash = {}
+                    for vi_m, ua, vb, co_m in lace_5a_meta:
+                        wk = (
+                            int(math.floor(co_m[0] * inv_wc)),
+                            int(math.floor(co_m[1] * inv_wc)),
+                            int(math.floor(co_m[2] * inv_wc)),
+                        )
+                        wb = w_hash.get(wk)
+                        if wb is None:
+                            w_hash[wk] = [(vi_m, ua, vb)]
+                        else:
+                            wb.append((vi_m, ua, vb))
+                    weft_added = 0
+                    mid_order = list(lace_5a_meta)
+                    dust_rnd.shuffle(mid_order)
+                    for vi_m, ua, vb, co_m in mid_order:
+                        if weft_added >= n_5b:
+                            break
+                        if attach_cnt.get(vi_m, 0) >= 3:
+                            continue
+                        cx = int(math.floor(co_m[0] * inv_wc))
+                        cy = int(math.floor(co_m[1] * inv_wc))
+                        cz = int(math.floor(co_m[2] * inv_wc))
+                        wcands = []
+                        for dx in (-1, 0, 1):
+                            for dy in (-1, 0, 1):
+                                for dz in (-1, 0, 1):
+                                    wb = w_hash.get((cx + dx, cy + dy, cz + dz))
+                                    if not wb:
+                                        continue
+                                    for vj_m, uc, vd in wb:
+                                        if (vj_m == vi_m
+                                                or attach_cnt.get(vj_m, 0) >= 3):
+                                            continue
+                                        if (ua in (uc, vd) or vb in (uc, vd)):
+                                            continue
+                                        ek = ((vi_m, vj_m) if vi_m < vj_m
+                                              else (vj_m, vi_m))
+                                        if ek in seen_edges:
+                                            continue
+                                        diff = verts_arr[vj_m] - co_m
+                                        d2 = float(diff[0] * diff[0]
+                                                   + diff[1] * diff[1]
+                                                   + diff[2] * diff[2])
+                                        if 0.02 * 0.02 <= d2 <= 0.10 * 0.10:
+                                            wcands.append((d2, vj_m))
+                        if not wcands:
+                            continue
+                        wcands.sort(key=lambda x: x[0])
+                        d2_p, vj_pick = wcands[dust_rnd.randrange(
+                            min(len(wcands), 3)
+                        )]
+                        attach_cnt[vi_m] = attach_cnt.get(vi_m, 0) + 1
+                        attach_cnt[vj_pick] = attach_cnt.get(vj_pick, 0) + 1
+                        if d2_p >= 0.042 * 0.042:
+                            # Straight collinear midpoint (droop=0.0) so Pass
+                            # 5c can weave ultra-fine nested cells
+                            co_b = 0.5 * (co_m + verts_arr[vj_pick])
+                            vi_b = n_out + len(b_verts)
+                            b_rad = dust_rnd.uniform(0.09, 0.16)
+                            b_drag = float(drag_age / max(b_rad, 0.25))
+                            d_inh = (0.5 * (float(out_dust[vi_m])
+                                            + float(out_dust[vj_pick]))
+                                     * dust_rnd.uniform(0.95, 1.05))
+                            b_verts.append(co_b)
+                            b_dust.append(float(min(0.96, max(0.0, d_inh))))
+                            lace_interior_ids.append(vi_b)
+                            lace_5b_meta.append((vi_b, vi_m, vj_pick, co_b))
+                            out_pin.append(False)
+                            out_pin_break.append(0.0)
+                            out_rad.append(b_rad)
+                            out_drag.append(b_drag)
+                            out_slack.append(
+                                float(min(1.0, (0.28 + 0.32 * age)
+                                          * (0.45 + 0.55 * age)))
+                            )
+                            push_edge(vi_m, vi_b, SILK_TANGLE)
+                            push_edge(vi_b, vj_pick, SILK_TANGLE)
+                        else:
+                            push_edge(vi_m, vj_pick, SILK_TANGLE)
+                        weft_added += 1
+
+                    if b_verts:
+                        verts_arr = np.concatenate(
+                            [verts_arr, np.asarray(b_verts, dtype=np.float64)],
+                            axis=0,
+                        )
+                        out_dust = np.concatenate(
+                            [out_dust, np.asarray(b_dust, dtype=np.float32)],
+                            axis=0,
+                        )
+                        n_out = len(verts_arr)
+
+                # (5c) Ultra-fine nested micro-weft (~40% of n_lace): connects
+                # nearby 5a/5b lace vertices within 0.012..0.055 m using
+                # strictly 1 straight taut segment (droop=0.0, rad 0.09..0.15).
+                n_5c = int(round(n_lace * 0.40))
+                all_5ab = lace_5a_meta + lace_5b_meta
+                if n_5c > 0 and len(all_5ab) >= 4:
+                    c_cell = 0.058
+                    inv_cc = 1.0 / c_cell
+                    c_hash = {}
+                    for vi_c, ua, vb, co_c in all_5ab:
+                        ck = (
+                            int(math.floor(co_c[0] * inv_cc)),
+                            int(math.floor(co_c[1] * inv_cc)),
+                            int(math.floor(co_c[2] * inv_cc)),
+                        )
+                        cb = c_hash.get(ck)
+                        if cb is None:
+                            c_hash[ck] = [(vi_c, ua, vb)]
+                        else:
+                            cb.append((vi_c, ua, vb))
+                    c_added = 0
+                    c_order = list(all_5ab)
+                    dust_rnd.shuffle(c_order)
+                    for _pass_c in range(2):
+                        if c_added >= n_5c:
+                            break
+                        for vi_c, ua, vb, co_c in c_order:
+                            if c_added >= n_5c:
+                                break
+                            if attach_cnt.get(vi_c, 0) >= 4:
+                                continue
+                            cx = int(math.floor(co_c[0] * inv_cc))
+                            cy = int(math.floor(co_c[1] * inv_cc))
+                            cz = int(math.floor(co_c[2] * inv_cc))
+                            ccands = []
+                            for dx in (-1, 0, 1):
+                                for dy in (-1, 0, 1):
+                                    for dz in (-1, 0, 1):
+                                        cb = c_hash.get(
+                                            (cx + dx, cy + dy, cz + dz)
+                                        )
+                                        if not cb:
+                                            continue
+                                        for vj_c, uc, vd in cb:
+                                            if (vj_c == vi_c
+                                                    or attach_cnt.get(vj_c, 0) >= 4):
+                                                continue
+                                            if (vj_c in (ua, vb)
+                                                    or vi_c in (uc, vd)):
+                                                continue
+                                            ek = ((vi_c, vj_c) if vi_c < vj_c
+                                                  else (vj_c, vi_c))
+                                            if ek in seen_edges:
+                                                continue
+                                            diff = verts_arr[vj_c] - co_c
+                                            d2 = float(diff[0] * diff[0]
+                                                       + diff[1] * diff[1]
+                                                       + diff[2] * diff[2])
+                                            if 0.012 * 0.012 <= d2 <= 0.055 * 0.055:
+                                                ccands.append((d2, vj_c))
+                            if not ccands:
+                                continue
+                            ccands.sort(key=lambda x: x[0])
+                            vj_pick = ccands[dust_rnd.randrange(
+                                min(len(ccands), 3)
+                            )][1]
+                            attach_cnt[vi_c] = attach_cnt.get(vi_c, 0) + 1
+                            attach_cnt[vj_pick] = attach_cnt.get(vj_pick, 0) + 1
+                            push_edge(vi_c, vj_pick, SILK_TANGLE)
+                            c_added += 1
+
+        # ---- Integrated coalesced hammock rim cables (aged webs only) ----
+        # Along the top 4-8 longest, lowest-hanging detached/lower hammock
+        # border spans, reinforce the rim with 2-3 tightly bundled tensioned
+        # companion silk strands (1.2-3.5 mm offset) that branch directly into
+        # nearby existing lacework vertices at their ends (zero loose hair loops).
+        if age >= 0.30 and tangle_rim_cands:
             z_lo_r = float(verts_arr[:, 2].min())
             z_sp_r = max(float(verts_arr[:, 2].max()) - z_lo_r, 1e-6)
-            scored_r = []
-            for sp_t in tangle_spans:
-                ia, ib, s_len, s_horiz, s_droop, sub_ids = sp_t
-                if s_len < 0.12 or s_horiz < 0.28:
+            det_pts = [verts_arr[vp] for vp in detached_deg1_set]
+            rim_scored = []
+            for sp_r in tangle_rim_cands:
+                ia, ib, s_len, s_horiz, sub_ids = sp_r
+                if s_horiz < 0.25:
                     continue
                 mid_v = sub_ids[len(sub_ids) // 2]
-                z_mid = float(verts_arr[mid_v, 2])
-                low_fac = 1.0 - (z_mid - z_lo_r) / z_sp_r
+                p_mid = verts_arr[mid_v]
+                low_fac = 1.0 - (float(p_mid[2]) - z_lo_r) / z_sp_r
                 d_mid = float(out_dust[mid_v])
-                score = s_len * (0.45 + 0.55 * low_fac) * (0.40 + 0.60 * d_mid)
-                scored_r.append((score, sp_t))
-            scored_r.sort(key=lambda x: x[0], reverse=True)
-            n_masters = min(22, max(12, int(round(len(tangle_spans) * 0.20))))
-            chosen_masters = [x[1] for x in scored_r[:n_masters]]
+                det_bonus = 1.0
+                if det_pts:
+                    d_det = min(float(np.linalg.norm(p_mid - dp))
+                                for dp in det_pts)
+                    det_bonus = 1.0 + 0.65 * math.exp(-(d_det / 0.35) ** 2)
+                score = (s_len * (0.40 + 0.60 * low_fac)
+                         * (0.45 + 0.55 * d_mid) * det_bonus)
+                rim_scored.append((score, sp_r))
+            rim_scored.sort(key=lambda x: x[0], reverse=True)
+            n_rim = min(8, max(4, int(round(4 + 4 * age))))
+            chosen_rims = [x[1] for x in rim_scored[:n_rim]]
 
-            rib_verts = []
-            rib_dust = []
-            for ia, ib, s_len, s_horiz, s_droop, sub_ids in chosen_masters:
-                # Elevate dust along the coalesced master border core,
-                # modulated by physical sky exposure so exposed ribbons
-                # carry the heaviest dust clots (0.78..0.98).
-                sk_m = float(sky_open[sub_ids[len(sub_ids) // 2]])
-                exp_rib = (0.28 + 0.72 * sk_m) * (0.30 + 0.70 * s_horiz)
-                for idx_s, vi in enumerate(sub_ids):
+            branch_pool = lace_interior_ids + [
+                u for u in lace_pool if not out_pin[u]
+            ]
+            bp_arr = (verts_arr[branch_pool] if branch_pool
+                      else np.zeros((0, 3), dtype=np.float64))
+
+            rim_verts = []
+            rim_dust = []
+            for ia, ib, s_len, s_horiz, sub_ids in chosen_rims:
+                mid_v = sub_ids[len(sub_ids) // 2]
+                sk_m = (float(sky_open[mid_v])
+                        if mid_v < len(sky_open) else 0.7)
+                exp_rim = (0.35 + 0.65 * sk_m) * (0.35 + 0.65 * s_horiz)
+                for vi in sub_ids:
                     b_vi = float(v_belly[vi])
-                    d_target = min(0.98, (0.72 + 0.26 * b_vi) * exp_rib)
-                    out_dust[vi] = float(max(out_dust[vi], d_target))
-                    ribbon_verts_pool.append(vi)
+                    d_t = min(0.94, (0.72 + 0.22 * b_vi) * exp_rim)
+                    out_dust[vi] = float(max(out_dust[vi], d_t))
 
-                chain_pts = [verts_arr[ia]] + [verts_arr[vi] for vi in sub_ids] + [verts_arr[ib]]
+                chain_pts = ([verts_arr[ia]]
+                             + [verts_arr[vi] for vi in sub_ids]
+                             + [verts_arr[ib]])
                 n_pts_c = len(chain_pts)
-                ribbon_spans_meta.append((ia, ib, sub_ids))
-
                 chord = chain_pts[-1] - chain_pts[0]
                 clen = float(np.linalg.norm(chord))
-                if clen < 1e-6:
+                if clen < 0.12:
                     continue
                 tang = chord / clen
                 ref_u = (np.array([0.0, 0.0, 1.0], dtype=np.float64)
                          if abs(tang[2]) < 0.90
                          else np.array([1.0, 0.0, 0.0], dtype=np.float64))
                 side_u = np.cross(tang, ref_u)
-                su_l = float(np.linalg.norm(side_u))
-                side_u = side_u / max(su_l, 1e-9)
+                side_u = side_u / max(float(np.linalg.norm(side_u)), 1e-9)
                 side_v = np.cross(tang, side_u)
 
-                n_comp = dust_rnd.randint(3, 5)
+                # Find nearby lacework vertices around ia and ib to branch into
+                near_a = []
+                near_b = []
+                if len(branch_pool):
+                    da = np.linalg.norm(bp_arr - chain_pts[0], axis=1)
+                    db = np.linalg.norm(bp_arr - chain_pts[-1], axis=1)
+                    na_idx = np.flatnonzero((da >= 0.018) & (da <= 0.10))
+                    nb_idx = np.flatnonzero((db >= 0.018) & (db <= 0.10))
+                    near_a = [branch_pool[int(k)] for k in na_idx
+                              if branch_pool[int(k)] not in sub_ids
+                              and attach_cnt.get(branch_pool[int(k)], 0) < 4]
+                    near_b = [branch_pool[int(k)] for k in nb_idx
+                              if branch_pool[int(k)] not in sub_ids
+                              and attach_cnt.get(branch_pool[int(k)], 0) < 4]
+
+                n_comp = dust_rnd.randint(2, 3)
                 for c_k in range(n_comp):
+                    u_start = (dust_rnd.choice(near_a) if near_a
+                               else sub_ids[0])
+                    v_end = (dust_rnd.choice(near_b) if near_b
+                             else sub_ids[-1])
+                    if (u_start == v_end
+                            or float(np.linalg.norm(
+                                verts_arr[v_end] - verts_arr[u_start]
+                            )) < 0.12):
+                        u_start, v_end = ia, ib
                     phi0 = (c_k * 2.0 * math.pi / n_comp
-                            + dust_rnd.uniform(-0.35, 0.35))
-                    twist = (dust_rnd.uniform(0.6, 1.6)
-                             * dust_rnd.choice((-1.0, 1.0)))
-                    r_bundle = dust_rnd.uniform(0.0010, 0.0032)
-                    fan_a = dust_rnd.uniform(0.018, 0.055)
-                    fan_b = dust_rnd.uniform(0.018, 0.055)
-                    c_rad = dust_rnd.uniform(0.24, 0.38)
+                            + dust_rnd.uniform(-0.30, 0.30))
+                    r_bundle = dust_rnd.uniform(0.0012, 0.0035)
+                    c_rad = dust_rnd.uniform(0.22, 0.32)
                     c_drag = float(drag_age / max(c_rad, 0.25))
+                    off_vec = (math.cos(phi0) * side_u
+                               + math.sin(phi0) * side_v) * r_bundle
 
-                    # Anchor end A: V-split fan onto beam/surface when near
-                    # surface, otherwise branch off master endpoint ia
-                    dir_a = (math.cos(phi0) * side_u + math.sin(phi0) * side_v)
-                    pa_fan = chain_pts[0] + dir_a * fan_a
-                    u_start = ia
-                    pin_a_ok = False
-                    if ia in pinned or nearest is not None:
-                        # Cast short ray toward surface to land V-split pin
-                        for r_try in (dir_a, -tang, tang):
-                            hit_a = raycast(pa_fan + r_try * 2e-3, r_try, 0.065)
-                            if hit_a is not None:
-                                land_a = (
-                                    np.asarray(hit_a[0], dtype=np.float64)
-                                    + np.asarray(hit_a[1], dtype=np.float64) * 2e-3
-                                )
-                                if 0.012 <= float(np.linalg.norm(land_a - chain_pts[0])) <= 0.065:
-                                    u_start = n_out + len(rib_verts)
-                                    rib_verts.append(land_a)
-                                    rib_dust.append(dust_rnd.uniform(0.32, 0.55))
-                                    out_pin.append(True)
-                                    out_pin_break.append(sec_pin_break)
-                                    out_rad.append(c_rad)
-                                    out_drag.append(c_drag)
-                                    out_slack.append(0.0)
-                                    pin_a_ok = True
-                                    break
-
-                    phi1 = phi0 + twist * math.pi
-                    dir_b = (math.cos(phi1) * side_u + math.sin(phi1) * side_v)
-                    pb_fan = chain_pts[-1] + dir_b * fan_b
-                    v_end = ib
-                    pin_b_ok = False
-                    if ib in pinned or nearest is not None:
-                        for r_try in (dir_b, tang, -tang):
-                            hit_b = raycast(pb_fan + r_try * 2e-3, r_try, 0.065)
-                            if hit_b is not None:
-                                land_b = (
-                                    np.asarray(hit_b[0], dtype=np.float64)
-                                    + np.asarray(hit_b[1], dtype=np.float64) * 2e-3
-                                )
-                                if 0.012 <= float(np.linalg.norm(land_b - chain_pts[-1])) <= 0.065:
-                                    v_end = n_out + len(rib_verts)
-                                    rib_verts.append(land_b)
-                                    rib_dust.append(dust_rnd.uniform(0.32, 0.55))
-                                    out_pin.append(True)
-                                    out_pin_break.append(sec_pin_break)
-                                    out_rad.append(c_rad)
-                                    out_drag.append(c_drag)
-                                    out_slack.append(0.0)
-                                    pin_b_ok = True
-                                    break
-
-                    # If anchored to coarse ia/ib, only add if within valence cap
-                    if not pin_a_ok and not pin_b_ok:
-                        # Attach to first/last interior sub_ids instead of
-                        # overloading coarse junctions
-                        if len(sub_ids) >= 2 and attach_cnt.get(sub_ids[0], 0) < 2 and attach_cnt.get(sub_ids[-1], 0) < 2:
-                            u_start = sub_ids[0]
-                            v_end = sub_ids[-1]
-                            attach_cnt[u_start] = attach_cnt.get(u_start, 0) + 1
-                            attach_cnt[v_end] = attach_cnt.get(v_end, 0) + 1
-                        else:
-                            continue
-
-                    # Weave companion micro-filament tightly bundled at belly
-                    # (1.5-4.5 mm) and fanning smoothly into V-splits at ends
-                    n_rseg = max(4, n_pts_c - 1)
+                    attach_cnt[u_start] = attach_cnt.get(u_start, 0) + 1
+                    attach_cnt[v_end] = attach_cnt.get(v_end, 0) + 1
+                    pa_s = verts_arr[u_start]
+                    pb_s = verts_arr[v_end]
+                    n_rseg = max(3, n_pts_c - 1)
                     prev = u_start
                     for s in range(1, n_rseg):
                         t = s / float(n_rseg)
                         belly = 4.0 * t * (1.0 - t)
-                        # Sample master curve position at t
                         ft = t * (n_pts_c - 1)
                         k0 = min(int(ft), n_pts_c - 2)
                         al = ft - k0
-                        base_p = chain_pts[k0] * (1.0 - al) + chain_pts[k0 + 1] * al
-                        ang_t = phi0 + twist * math.pi * t
-                        # Flare near ends, pinch tightly along heavy belly
-                        end_flare = (1.0 - belly) ** 1.6
-                        flare_r = ((fan_a if t < 0.5 else fan_b)
-                                   * (0.85 if (pin_a_ok if t < 0.5 else pin_b_ok) else 0.45))
-                        rad_off = r_bundle + end_flare * flare_r
-                        off_vec = (math.cos(ang_t) * side_u
-                                   + math.sin(ang_t) * side_v) * rad_off
-                        co = base_p + off_vec
-                        co[2] -= belly * dust_rnd.uniform(0.001, 0.005)
+                        core_p = (chain_pts[k0] * (1.0 - al)
+                                  + chain_pts[k0 + 1] * al + off_vec)
+                        # Blend smoothly from lace branch endpoints into tight
+                        # tensioned hammock border core (zero extra sag loops)
+                        end_p = pa_s * (1.0 - t) + pb_s * t
+                        w_core = belly ** 0.75
+                        co = end_p * (1.0 - w_core) + core_p * w_core
                         if nearest is not None:
                             hit = nearest(co)
                             if hit is not None:
                                 surf, nrm, dist = hit
                                 if _buried(co, surf, nrm, dist, 2e-3):
                                     co = surf + nrm * 2e-3
-                        vi = n_out + len(rib_verts)
-                        rib_verts.append(co)
-                        d_rib = min(
-                            0.98,
-                            max(0.30 * age_drive, (0.74 + 0.24 * belly) * exp_rib
-                                * dust_rnd.uniform(0.95, 1.05))
+                        vi = n_out + len(rim_verts)
+                        rim_verts.append(co)
+                        d_rim = min(
+                            0.94,
+                            max(ambient_floor * 0.95,
+                                (0.72 + 0.22 * belly) * exp_rim
+                                * dust_rnd.uniform(0.95, 1.05)),
                         )
-                        rib_dust.append(d_rib)
+                        rim_dust.append(float(d_rim))
                         out_pin.append(False)
                         out_pin_break.append(0.0)
                         out_rad.append(c_rad)
                         out_drag.append(c_drag)
                         out_slack.append(
-                            float(min(1.0, max(0.0, belly * (0.45 + 0.55 * age))))
+                            float(min(1.0, (0.30 + 0.35 * belly)
+                                      * (0.35 + 0.65 * age)))
                         )
-                        ribbon_verts_pool.append(vi)
                         push_edge(prev, vi, SILK_TANGLE)
                         prev = vi
                     push_edge(prev, v_end, SILK_TANGLE)
 
-            if rib_verts:
+            if rim_verts:
                 verts_arr = np.concatenate(
-                    [verts_arr, np.asarray(rib_verts, dtype=np.float64)],
+                    [verts_arr, np.asarray(rim_verts, dtype=np.float64)],
                     axis=0,
                 )
                 out_dust = np.concatenate(
-                    [out_dust, np.asarray(rib_dust, dtype=np.float32)],
+                    [out_dust, np.asarray(rim_dust, dtype=np.float32)],
                     axis=0,
                 )
                 n_out = len(verts_arr)
 
-        # ---- Dense corner gossamer sheet-lacework + crisscrossing veil ----
-        # Allocates the saved coarse-step budget into dense ultra-fine
-        # (rad 0.15..0.25) veil strands: ~50% semi-ordered fanning lacework
-        # bridging converging spans (cheesecloth-lacework in beam pockets),
-        # ~50% chaotic non-welded 3D pass-through strands (75% organically bowed).
-        veil_interior_ids = []
-        if n_out > n_coarse:
-            n_veil = max(
-                150, int(min(p.cobweb_steps, 600) * (0.90 + 0.65 * age))
-            )
-            veil_pool = [
-                i for i in range(n_coarse, len(v_cls))
-                if v_cls[i] in (SILK_TANGLE, SILK_FRAME) and not out_pin[i]
-            ]
-            if len(veil_pool) >= 4:
-                v_cell = 0.25
-                inv_vc = 1.0 / v_cell
-                v_hash = {}
-                for u in veil_pool:
-                    key = (
-                        int(math.floor(verts_arr[u, 0] * inv_vc)),
-                        int(math.floor(verts_arr[u, 1] * inv_vc)),
-                        int(math.floor(verts_arr[u, 2] * inv_vc)),
-                    )
-                    bkt = v_hash.get(key)
-                    if bkt is None:
-                        v_hash[key] = [u]
-                    else:
-                        bkt.append(u)
-
-                z_lo_v = float(verts_arr[:, 2].min())
-                z_sp_v = max(float(verts_arr[:, 2].max()) - z_lo_v, 1e-6)
-                max_dens = max((len(b) for b in v_hash.values()), default=1)
-                corner_weights = []
-                drape_weights = []
-                u_dens_norm = {}
-                for u in veil_pool:
-                    key = (
-                        int(math.floor(verts_arr[u, 0] * inv_vc)),
-                        int(math.floor(verts_arr[u, 1] * inv_vc)),
-                        int(math.floor(verts_arr[u, 2] * inv_vc)),
-                    )
-                    dens = float(len(v_hash[key]))
-                    dens_c = min(dens, 12.0)
-                    u_dens_norm[u] = dens_c / float(min(max_dens, 12))
-                    shelt = 1.0 + 0.85 * (1.0 - float(sky_open[u]))
-                    low_w = 1.0 + 0.75 * (
-                        1.0 - (float(verts_arr[u, 2]) - z_lo_v) / z_sp_v
-                    )
-                    corner_weights.append(dens_c * dens_c * shelt)
-                    drape_weights.append(dens_c * low_w)
-                cw_cum = np.cumsum(np.asarray(corner_weights, dtype=np.float64))
-                dw_cum = np.cumsum(np.asarray(drape_weights, dtype=np.float64))
-                acc_cw = float(cw_cum[-1]) if len(cw_cum) else 1.0
-                acc_dw = float(dw_cum[-1]) if len(dw_cum) else 1.0
-
-                veil_verts = []
-                veil_sky = []
-                veil_horiz = []
-                veil_belly = []
-                veil_is_pin = []
-                veil_dens = []
-                added_veil = 0
-
-                # (a) Semi-ordered fanning cheesecloth-lacework (~50% of n_veil)
-                # Connects ordered stations between converging nearby spans
-                # with shared gentle gravity bow across beam corners.
-                n_lace_target = n_veil // 2
-                span_sub_list = [
-                    (ia, ib, sub_ids) for ia, ib, sub_ids in all_sub_spans
-                    if len(sub_ids) >= 2
-                ]
-                if len(span_sub_list) >= 2:
-                    span_mids = np.array([
-                        verts_arr[s[2][len(s[2]) // 2]] for s in span_sub_list
-                    ], dtype=np.float64)
-                    for _ in range(n_lace_target * 3):
-                        if added_veil >= n_lace_target:
-                            break
-                        si1 = dust_rnd.randrange(len(span_sub_list))
-                        d_sm = np.linalg.norm(span_mids - span_mids[si1], axis=1)
-                        near_s = np.flatnonzero((d_sm >= 0.04) & (d_sm <= 0.36))
-                        if len(near_s) == 0:
-                            continue
-                        si2 = int(near_s[dust_rnd.randrange(len(near_s))])
-                        subs1 = span_sub_list[si1][2]
-                        subs2 = span_sub_list[si2][2]
-                        # Weave 2-4 fanning lace rungs between these two spans
-                        n_rungs = min(dust_rnd.randint(2, 4), len(subs1), len(subs2))
-                        shared_sag_m = dust_rnd.uniform(0.55, 1.35)
-                        for r_k in range(n_rungs):
-                            if added_veil >= n_lace_target:
-                                break
-                            u_att = subs1[int(round(r_k * (len(subs1) - 1) / max(n_rungs - 1, 1)))]
-                            v_att = subs2[int(round(r_k * (len(subs2) - 1) / max(n_rungs - 1, 1)))]
-                            if (u_att == v_att or attach_cnt.get(u_att, 0) >= 2
-                                    or attach_cnt.get(v_att, 0) >= 2):
-                                continue
-                            pa, pb = verts_arr[u_att], verts_arr[v_att]
-                            fvec = pb - pa
-                            flen = float(np.linalg.norm(fvec))
-                            if flen < 0.045 or flen > 0.42:
-                                continue
-                            vz = abs(fvec[2]) / flen
-                            horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
-                            veil_droop = (
-                                flen * max(p.cobweb_sag, 0.12)
-                                * shared_sag_m * max(horiz, 0.30)
-                            )
-                            f_segn = max(3, min(segn_max, int(flen / 0.025)))
-                            v_rad = dust_rnd.uniform(0.12, 0.20)
-                            v_drag = float(drag_age / max(v_rad, 0.25))
-                            attach_cnt[u_att] = attach_cnt.get(u_att, 0) + 1
-                            attach_cnt[v_att] = attach_cnt.get(v_att, 0) + 1
-                            sky_a = float(sky_open[u_att])
-                            sky_b = float(sky_open[v_att])
-                            sky_mid = eval_sky(
-                                0.5 * (pa + pb)
-                                - np.array([0.0, 0.0, veil_droop], dtype=np.float64)
-                            )
-                            dn_u = u_dens_norm.get(u_att, 0.6)
-                            prev = u_att
-                            for s in range(1, f_segn):
-                                t = s / f_segn
-                                belly = 4.0 * t * (1.0 - t)
-                                co = pa + fvec * t
-                                co[2] -= belly * veil_droop
-                                if nearest is not None:
-                                    hit = nearest(co)
-                                    if hit is not None:
-                                        surf, nrm, dist = hit
-                                        if _buried(co, surf, nrm, dist, 2e-3):
-                                            co = surf + nrm * 2e-3
-                                sk_t = (sky_a + (sky_mid - sky_a) * (2.0 * t)
-                                        if t <= 0.5 else
-                                        sky_mid + (sky_b - sky_mid) * (2.0 * (t - 0.5)))
-                                vi = n_out + len(veil_verts)
-                                veil_verts.append(co)
-                                veil_sky.append(sk_t)
-                                veil_horiz.append(horiz)
-                                veil_belly.append(belly)
-                                veil_is_pin.append(False)
-                                veil_dens.append(dn_u)
-                                veil_interior_ids.append(vi)
-                                out_pin.append(False)
-                                out_pin_break.append(0.0)
-                                out_rad.append(v_rad)
-                                out_drag.append(v_drag)
-                                out_slack.append(
-                                    float(min(1.0, max(0.0, belly * (0.50 + 0.50 * age))))
-                                )
-                                push_edge(prev, vi, SILK_TANGLE)
-                                prev = vi
-                            push_edge(prev, v_att, SILK_TANGLE)
-                            added_veil += 1
-
-                # (b) Chaotic non-welded 3D pass-through crisscrossing veil
-                for _ in range(n_veil * 10):
-                    if added_veil >= n_veil:
-                        break
-                    if dust_rnd.random() < 0.65:
-                        idx_u = int(np.searchsorted(
-                            cw_cum, dust_rnd.random() * acc_cw
-                        ))
-                    else:
-                        idx_u = int(np.searchsorted(
-                            dw_cum, dust_rnd.random() * acc_dw
-                        ))
-                    if idx_u >= len(veil_pool):
-                        idx_u = len(veil_pool) - 1
-                    u_att = veil_pool[idx_u]
-                    if attach_cnt.get(u_att, 0) >= 2:
-                        continue
-                    pa = verts_arr[u_att]
-                    su = v_span_id[u_att]
-                    dn_u = u_dens_norm.get(u_att, 0.5)
-
-                    pin_a = False
-                    v_att = -1
-                    pb = None
-                    pin_b = False
-                    if dust_rnd.random() < 0.50:
-                        rdir = _rand_unit(dust_rnd)
-                        hit = raycast(pa + rdir * 2e-3, rdir, 0.48)
-                        if hit is not None:
-                            cand_b = (
-                                np.asarray(hit[0], dtype=np.float64)
-                                + np.asarray(hit[1], dtype=np.float64) * 2e-3
-                            )
-                            d_ab = float(np.linalg.norm(cand_b - pa))
-                            if 0.08 <= d_ab <= 0.48:
-                                pb = cand_b
-                                pin_b = True
-                                if dust_rnd.random() < 0.50:
-                                    odir = -rdir + _rand_unit(dust_rnd) * 0.55
-                                    ol = float(np.linalg.norm(odir))
-                                    if ol > 1e-6:
-                                        odir /= ol
-                                        hit_a = raycast(
-                                            pa + odir * 2e-3, odir, 0.38
-                                        )
-                                        if hit_a is not None:
-                                            cand_a = (
-                                                np.asarray(hit_a[0], dtype=np.float64)
-                                                + np.asarray(hit_a[1], dtype=np.float64)
-                                                * 2e-3
-                                            )
-                                            d_ss = float(
-                                                np.linalg.norm(pb - cand_a)
-                                            )
-                                            if 0.08 <= d_ss <= 0.48:
-                                                pa = cand_a
-                                                pin_a = True
-
-                    if pb is None:
-                        cx = int(math.floor(pa[0] * inv_vc))
-                        cy = int(math.floor(pa[1] * inv_vc))
-                        cz = int(math.floor(pa[2] * inv_vc))
-                        cands = []
-                        for dx in (-1, 0, 1):
-                            for dy in (-1, 0, 1):
-                                for dz in (-1, 0, 1):
-                                    bkt = v_hash.get((cx + dx, cy + dy, cz + dz))
-                                    if not bkt:
-                                        continue
-                                    for vc in bkt:
-                                        if vc == u_att or attach_cnt.get(vc, 0) >= 2:
-                                            continue
-                                        if v_span_id[vc] == su:
-                                            continue
-                                        diff = verts_arr[vc] - pa
-                                        d2 = float(diff[0] * diff[0]
-                                                   + diff[1] * diff[1]
-                                                   + diff[2] * diff[2])
-                                        if 0.08 * 0.08 <= d2 <= 0.48 * 0.48:
-                                            cands.append(vc)
-                        if not cands:
-                            continue
-                        v_att = dust_rnd.choice(cands)
-                        pb = verts_arr[v_att]
-
-                    fvec = pb - pa
-                    flen = float(np.linalg.norm(fvec))
-                    if flen < 0.08:
-                        continue
-                    vz = abs(fvec[2]) / flen
-                    horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
-                    is_bowed = dust_rnd.random() < 0.75
-                    if is_bowed:
-                        veil_droop = (
-                            flen * max(p.cobweb_sag, 0.14)
-                            * dust_rnd.uniform(0.55, 1.80) * max(horiz, 0.32)
-                        )
-                        side_v = np.array([-fvec[1], fvec[0], 0.0],
-                                          dtype=np.float64)
-                        sn = float(np.linalg.norm(side_v))
-                        side_n = (side_v / sn if sn > 1e-6
-                                  else np.array([1.0, 0.0, 0.0],
-                                                dtype=np.float64))
-                        lat_bow = dust_rnd.uniform(-0.025, 0.025) * flen
-                    else:
-                        veil_droop = (
-                            flen * p.cobweb_sag * dust_rnd.uniform(0.15, 0.45)
-                            * horiz
-                        )
-                        side_n = np.zeros(3, dtype=np.float64)
-                        lat_bow = 0.0
-
-                    f_segn = max(3, min(segn_max, int(flen / 0.025)))
-                    v_rad = dust_rnd.uniform(0.12, 0.20)
-                    v_drag = float(drag_age / max(v_rad, 0.25))
-
-                    if pin_a:
-                        u_start = n_out + len(veil_verts)
-                        sky_a = eval_sky(pa)
-                        veil_verts.append(pa)
-                        veil_sky.append(sky_a)
-                        veil_horiz.append(horiz)
-                        veil_belly.append(0.0)
-                        veil_is_pin.append(True)
-                        veil_dens.append(dn_u)
-                        out_pin.append(True)
-                        out_pin_break.append(sec_pin_break)
-                        out_rad.append(v_rad)
-                        out_drag.append(v_drag)
-                        out_slack.append(0.0)
-                    else:
-                        u_start = u_att
-                        attach_cnt[u_att] = attach_cnt.get(u_att, 0) + 1
-                        sky_a = float(sky_open[u_att])
-
-                    if pin_b:
-                        v_att = n_out + len(veil_verts)
-                        sky_b = eval_sky(pb)
-                        veil_verts.append(pb)
-                        veil_sky.append(sky_b)
-                        veil_horiz.append(horiz)
-                        veil_belly.append(0.0)
-                        veil_is_pin.append(True)
-                        veil_dens.append(dn_u)
-                        out_pin.append(True)
-                        out_pin_break.append(sec_pin_break)
-                        out_rad.append(v_rad)
-                        out_drag.append(v_drag)
-                        out_slack.append(0.0)
-                    else:
-                        attach_cnt[v_att] = attach_cnt.get(v_att, 0) + 1
-                        sky_b = float(sky_open[v_att])
-
-                    sky_mid = eval_sky(
-                        0.5 * (pa + pb)
-                        - np.array([0.0, 0.0, veil_droop], dtype=np.float64)
-                    )
-                    prev = u_start
-                    for s in range(1, f_segn):
-                        t = s / f_segn
-                        belly = 4.0 * t * (1.0 - t)
-                        co = pa + fvec * t + side_n * (belly * lat_bow)
-                        co[2] -= belly * veil_droop
-                        if nearest is not None:
-                            hit = nearest(co)
-                            if hit is not None:
-                                surf, nrm, dist = hit
-                                if _buried(co, surf, nrm, dist, 2e-3):
-                                    co = surf + nrm * 2e-3
-                        if t <= 0.5:
-                            sk_t = sky_a + (sky_mid - sky_a) * (2.0 * t)
-                        else:
-                            sk_t = sky_mid + (sky_b - sky_mid) * (2.0 * (t - 0.5))
-                        vi = n_out + len(veil_verts)
-                        veil_verts.append(co)
-                        veil_sky.append(sk_t)
-                        veil_horiz.append(horiz)
-                        veil_belly.append(belly)
-                        veil_is_pin.append(False)
-                        veil_dens.append(dn_u)
-                        veil_interior_ids.append(vi)
-                        out_pin.append(False)
-                        out_pin_break.append(0.0)
-                        out_rad.append(v_rad)
-                        out_drag.append(v_drag)
-                        if is_bowed:
-                            sl_v = belly * (0.55 + 0.45 * age)
-                        else:
-                            sl_v = belly * (0.20 + 0.25 * age)
-                        out_slack.append(float(min(1.0, max(0.0, sl_v))))
-                        push_edge(prev, vi, SILK_TANGLE)
-                        prev = vi
-                    push_edge(prev, v_att, SILK_TANGLE)
-                    added_veil += 1
-
-                if veil_verts:
-                    v_arr_new = np.asarray(veil_verts, dtype=np.float64)
-                    wn_v = _warped_noise3(v_arr_new, int(p.seed) * 31 + 7)
-                    wn_vs = np.clip((wn_v - 0.36) / 0.36, 0.0, 1.0)
-                    wn_vs = wn_vs * wn_vs * (3.0 - 2.0 * wn_vs)
-                    veil_dust = np.zeros(len(veil_verts), dtype=np.float32)
-                    for vi_k in range(len(veil_verts)):
-                        sk = float(veil_sky[vi_k])
-                        hz = float(veil_horiz[vi_k])
-                        settle = (0.12 + 0.88 * sk) * (0.18 + 0.82 * hz)
-                        ns_v = float(wn_vs[vi_k])
-                        patch = 0.28 + 0.72 * ns_v
-                        jitter_d = dust_rnd.uniform(0.94, 1.06)
-                        if veil_is_pin[vi_k]:
-                            raw = (0.01 + 0.08 * settle * patch) * age_drive
-                            veil_dust[vi_k] = float(min(raw * jitter_d, 0.14))
-                        else:
-                            b_k = float(veil_belly[vi_k])
-                            b_pk = b_k * math.sqrt(max(b_k, 0.0))
-                            dn_boost = 0.03 * float(veil_dens[vi_k])
-                            raw = ((0.27 + dn_boost
-                                    + 0.88 * settle * (0.35 + 0.65 * b_k)
-                                    * patch
-                                    + 0.14 * b_pk * settle * ns_v * age)
-                                   * age_drive)
-                            veil_dust[vi_k] = float(
-                                min(max(raw * jitter_d, ambient_floor * 0.88),
-                                    0.96)
-                            )
-                    verts_arr = np.concatenate([verts_arr, v_arr_new], axis=0)
-                    out_dust = np.concatenate([out_dust, veil_dust], axis=0)
-                    n_out = len(verts_arr)
-
-        # ---- Weighted limp hanging curtains & dust tassels (attic signature) ----
-        # On aged webs (age >= 0.20), append open-ended downward trailing
-        # streamers (deg=1 free tips, pin=False) hanging from lower coalesced
-        # borders and tangle bellies with heavy dust-tassel mass at the tips.
-        if age >= 0.20 and n_out > n_coarse:
-            n_curtains = int(12 + 32 * age)
-            tassel_cands = [
-                i for i in ribbon_verts_pool
-                if not out_pin[i] and attach_cnt.get(i, 0) < 2
-            ]
-            if len(tassel_cands) < n_curtains:
-                extra_c = [
-                    i for i in range(n_coarse, len(v_cls))
-                    if v_cls[i] == SILK_TANGLE and not out_pin[i]
-                    and attach_cnt.get(i, 0) < 2
-                ]
-                tassel_cands.extend(extra_c)
-            if tassel_cands:
-                # Prefer lower Z and higher dust underside attachment points
-                z_lo_c = float(verts_arr[:, 2].min())
-                z_sp_c = max(float(verts_arr[:, 2].max()) - z_lo_c, 1e-6)
-                tassel_cands.sort(
-                    key=lambda idx: (
-                        (1.0 - (float(verts_arr[idx, 2]) - z_lo_c) / z_sp_c)
-                        * 0.6 + float(out_dust[idx]) * 0.4
-                    ),
-                    reverse=True,
-                )
-                top_pool = tassel_cands[:max(n_curtains * 4, 40)]
-                dust_rnd.shuffle(top_pool)
-                curt_verts = []
-                curt_dust = []
-                curt_added = 0
-                for u_root in top_pool:
-                    if curt_added >= n_curtains:
-                        break
-                    if attach_cnt.get(u_root, 0) >= 2:
-                        continue
-                    p_root = verts_arr[u_root]
-                    c_len = (dust_rnd.uniform(0.12, 0.38) if age >= 0.5
-                             else dust_rnd.uniform(0.08, 0.30))
-                    c_segs = dust_rnd.randint(4, 7)
-                    lean_x = dust_rnd.uniform(-0.18, 0.18) * c_len
-                    lean_y = dust_rnd.uniform(-0.18, 0.18) * c_len
-                    sway_x = dust_rnd.uniform(-0.015, 0.015) * c_len
-                    sway_y = dust_rnd.uniform(-0.015, 0.015) * c_len
-                    c_rad = dust_rnd.uniform(0.22, 0.34)
-                    c_drag = float(drag_age / max(c_rad, 0.25))
-                    sk_root = (float(sky_open[u_root])
-                               if u_root < len(sky_open) else eval_sky(p_root))
-                    exp_curt = 0.68 + 0.32 * sk_root
-                    attach_cnt[u_root] = attach_cnt.get(u_root, 0) + 1
-                    prev = u_root
-                    for s in range(1, c_segs + 1):
-                        t = s / float(c_segs)
-                        s_wave = math.sin(2.0 * math.pi * t)
-                        co = np.array([
-                            p_root[0] + lean_x * t + sway_x * s_wave,
-                            p_root[1] + lean_y * t + sway_y * s_wave,
-                            p_root[2] - c_len * t,
-                        ], dtype=np.float64)
-                        if nearest is not None:
-                            hit = nearest(co)
-                            if hit is not None:
-                                surf, nrm, dist = hit
-                                if _buried(co, surf, nrm, dist, 2e-3):
-                                    co = surf + nrm * 2e-3
-                        vi = n_out + len(curt_verts)
-                        curt_verts.append(co)
-                        # Heavy dust-tassel mass concentrated toward free tip
-                        d_tip = min(
-                            0.96,
-                            (0.34 + 0.62 * (t ** 1.7)) * exp_curt
-                            * dust_rnd.uniform(0.95, 1.05),
-                        )
-                        curt_dust.append(float(d_tip))
-                        out_pin.append(False)
-                        out_pin_break.append(0.0)
-                        out_rad.append(c_rad)
-                        out_drag.append(c_drag)
-                        out_slack.append(float(min(1.0, 0.65 + 0.35 * t)))
-                        push_edge(prev, vi, SILK_TANGLE)
-                        prev = vi
-                    curt_added += 1
-
-                if curt_verts:
-                    verts_arr = np.concatenate(
-                        [verts_arr, np.asarray(curt_verts, dtype=np.float64)],
-                        axis=0,
-                    )
-                    out_dust = np.concatenate(
-                        [out_dust, np.asarray(curt_dust, dtype=np.float32)],
-                        axis=0,
-                    )
-                    n_out = len(verts_arr)
-
-        # ---- 3. Two-generation age palimpsest (fresh taut repair lines) ----
-        # On aged webs (age >= 0.25), spin a sparse generation of razor-thin,
-        # clean, taut brand-new repair strands cutting across the older
-        # slumped dusty curtains (rad_scale=0.26, dust=0.01..0.05, slack=0.0).
+        # ---- Pass 7a: Sparse fresh taut repair threads (two-gen palimpsest) ----
+        # On aged webs (age >= 0.25), spin a sparse generation of crisp,
+        # razor-thin, clean, taut straight repair draglines cutting across the
+        # older dusty web (rad_scale=0.24, dust=0.01..0.05, slack=0.0, droop=0).
         if age >= 0.25 and n_out > n_coarse:
-            n_repair = max(44, int(min(p.cobweb_steps, 600) * 0.28 * age))
+            n_repair = max(38, int(min(p.cobweb_steps, 600) * 0.16 * age))
             repair_pool = [
                 i for i in range(n_coarse, len(v_cls))
                 if v_cls[i] == SILK_TANGLE and not out_pin[i]
                 and attach_cnt.get(i, 0) == 0
             ]
             repair_pool.extend(
-                i for i in veil_interior_ids if attach_cnt.get(i, 0) == 0
+                i for i in lace_interior_ids if attach_cnt.get(i, 0) == 0
             )
             if len(repair_pool) >= 4:
                 rep_min = max(0.15 * span, 0.06)
                 rep_max = max(0.85 * span, rep_min + 0.10)
                 rep_verts = []
                 rep_dust = []
-                rep_rad = 0.26
+                rep_rad = 0.24
                 rep_drag = float(drag_age / max(rep_rad, 0.25))
                 used_rep = set()
                 added_rep = 0
@@ -2801,8 +2710,6 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                     if u_att in used_rep:
                         continue
                     pa = verts_arr[u_att]
-                    # 30% chance to shoot a fresh surface pin, else attach to
-                    # another clean degree-2 interior vertex across the volume
                     v_att = -1
                     pb = None
                     pin_b = False
@@ -2811,7 +2718,8 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                         hit = raycast(pa + rdir * 2e-3, rdir, rep_max)
                         if hit is not None:
                             cand_b = (np.asarray(hit[0], dtype=np.float64)
-                                      + np.asarray(hit[1], dtype=np.float64) * 2e-3)
+                                      + np.asarray(hit[1], dtype=np.float64)
+                                      * 2e-3)
                             rlen = float(np.linalg.norm(cand_b - pa))
                             if rep_min <= rlen <= rep_max:
                                 pb = cand_b
@@ -2834,10 +2742,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                     rlen = float(np.linalg.norm(fvec))
                     if rlen < 1e-6:
                         continue
-                    vz = abs(fvec[2]) / rlen
-                    horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
-                    fresh_droop = rlen * p.cobweb_sag * horiz * 0.06
-                    r_segn = max(3, min(5, int(rlen / 0.08) + 1))
+                    r_segn = max(3, min(4, int(rlen / 0.10) + 1))
 
                     if pin_b:
                         v_att = n_out + len(rep_verts)
@@ -2855,9 +2760,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                     prev = u_att
                     for s in range(1, r_segn):
                         t = s / r_segn
-                        belly = 4.0 * t * (1.0 - t)
                         co = pa + fvec * t
-                        co[2] -= belly * fresh_droop
                         vi = n_out + len(rep_verts)
                         rep_verts.append(co)
                         out_pin.append(False)
@@ -2886,6 +2789,90 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
                     )
                     n_out = len(verts_arr)
 
+        # ---- Pass 7b: Sparse broken anchor wisps (6..12 total on aged webs) ----
+        # Only a delicate handful of genuinely severed single anchor threads
+        # (0.04..0.13 m) hanging naturally from lower draped hammock edges.
+        if age >= 0.35 and n_out > n_coarse:
+            n_wisp_target = int(6 + 6 * age)
+            need_wisps = max(0, n_wisp_target - len(detached_deg1))
+            if need_wisps > 0:
+                wisp_cands = [
+                    i for i in range(n_coarse, len(v_cls))
+                    if v_cls[i] == SILK_TANGLE and not out_pin[i]
+                    and attach_cnt.get(i, 0) < 2
+                ]
+                if wisp_cands:
+                    z_lo_w = float(verts_arr[:, 2].min())
+                    z_sp_w = max(float(verts_arr[:, 2].max()) - z_lo_w, 1e-6)
+                    wisp_cands.sort(
+                        key=lambda idx: (
+                            (1.0 - (float(verts_arr[idx, 2]) - z_lo_w) / z_sp_w)
+                            * 0.65 + float(out_dust[idx]) * 0.35
+                        ),
+                        reverse=True,
+                    )
+                    top_w = wisp_cands[:max(need_wisps * 4, 24)]
+                    dust_rnd.shuffle(top_w)
+                    wisp_verts = []
+                    wisp_dust = []
+                    wisp_added = 0
+                    for u_root in top_w:
+                        if wisp_added >= need_wisps:
+                            break
+                        if attach_cnt.get(u_root, 0) >= 2:
+                            continue
+                        p_root = verts_arr[u_root]
+                        w_len = dust_rnd.uniform(0.04, 0.13)
+                        w_segs = dust_rnd.randint(2, 3)
+                        lean_x = dust_rnd.uniform(-0.14, 0.14) * w_len
+                        lean_y = dust_rnd.uniform(-0.14, 0.14) * w_len
+                        w_rad = dust_rnd.uniform(0.16, 0.24)
+                        w_drag = float(drag_age / max(w_rad, 0.25))
+                        sk_r = (float(sky_open[u_root])
+                                if u_root < len(sky_open) else eval_sky(p_root))
+                        exp_w = 0.72 + 0.28 * sk_r
+                        attach_cnt[u_root] = attach_cnt.get(u_root, 0) + 1
+                        prev = u_root
+                        for s in range(1, w_segs + 1):
+                            t = s / float(w_segs)
+                            co = np.array([
+                                p_root[0] + lean_x * t,
+                                p_root[1] + lean_y * t,
+                                p_root[2] - w_len * t,
+                            ], dtype=np.float64)
+                            if nearest is not None:
+                                hit = nearest(co)
+                                if hit is not None:
+                                    surf, nrm, dist = hit
+                                    if _buried(co, surf, nrm, dist, 2e-3):
+                                        co = surf + nrm * 2e-3
+                            vi = n_out + len(wisp_verts)
+                            wisp_verts.append(co)
+                            d_tip = min(
+                                0.95,
+                                (0.45 + 0.50 * (t ** 1.4)) * exp_w
+                                * dust_rnd.uniform(0.95, 1.05),
+                            )
+                            wisp_dust.append(float(d_tip))
+                            out_pin.append(False)
+                            out_pin_break.append(0.0)
+                            out_rad.append(w_rad)
+                            out_drag.append(w_drag)
+                            out_slack.append(float(min(1.0, 0.50 + 0.40 * t)))
+                            push_edge(prev, vi, SILK_TANGLE)
+                            prev = vi
+                        wisp_added += 1
+                    if wisp_verts:
+                        verts_arr = np.concatenate(
+                            [verts_arr, np.asarray(wisp_verts, dtype=np.float64)],
+                            axis=0,
+                        )
+                        out_dust = np.concatenate(
+                            [out_dust, np.asarray(wisp_dust, dtype=np.float32)],
+                            axis=0,
+                        )
+                        n_out = len(verts_arr)
+
     return {
         "verts": verts_arr,
         "edges": np.asarray(out_edges, dtype=np.int32),
@@ -2906,7 +2893,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
             "segs": segs,
             "seg_cls": seg_cls,
             "deg": deg,
-            "pinned": pinned,
+            "pinned": pinned_active,
             "q_edges": q_edges,
             "fdm_residual": fdm_residual,
         },

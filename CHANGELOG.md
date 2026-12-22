@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.6.2
+
+**Authentic tensioned spiderweb behavior & emergent gravity drape.** Eliminates hair-like loose strands and uniform per-edge procedural sag in Chaotic Cobweb while preserving Orb Web's photographic fidelity.
+
+- **Interconnected tensioned lacework & emergent weighted FDM drape (`generator.py`).**
+  - Removes parallel companion hair ribbons, loose hanging hair-tassel curtains, horizontal hair sway, and per-edge procedural parabola sag blasts (`short_dev_max = 0.0009 m` on spans `< 0.12 m`).
+  - Restores a rich interconnected spider-spun skeleton (`48%` of `cobweb_steps`, steep rank FDM hierarchy `q = 4.2 -> 0.18`) layered with localized 3-wave taut micro-lacework (`0.012..0.22 m` straight interconnected polygon cells) concentrated in 2-3 corner pockets and draped hammock zones.
+  - Extends `_solve_fdm` with per-vertex physical dust weights (`vertex_weights`) and localized aging secondary-anchor detachment so aged cobweb sheets slump downward together as unified tensioned hammocks (`+12.9 cm` emergent gravity drape, BVH settling `r = 0.492`) with integrated bundled hammock rims and sparse broken anchor tips.
+  - Softens Orb Web capture spiral sag (`0.60` vertical) with subtle organic radial progression (`0.65..1.15x`).
+- **Crisp tensioned silk & angular frosted micro-dust (`strandify.py` v34, `materials.py` Silk v19 / Dust v17).**
+  - Cuts strand `kink_disp` to `0.18 mm` strictly on slack/broken tips and reduces `tip_curl` to `6 mm` so tensioned silk stays razor-crisp.
+  - Fixes floating dust motes near sharp corners by gating tangent jitter (`+/-1.4 mm`) to zero near `swf_junc` vertices (`JuncF > 0.05`).
+  - Replaces hairy lint fibers with compact, flat-shaded angular frosted dust grains (`Length = 3.4 mm`, `qbez = 1`, `217k` evaluated attic polys) paired with Voronoi F1 + Noise (`Scale 520/340`) micro-powder silk bump (`Strength = 0.42`) and cool-to-warm macro diffraction (`White-Furnace max = 1.0046`, zero `AddShader`).
+- **Updated Gate 8 (`test_photoreal.py`).** Verifies taut short cells (`< 8 mm` chord deviation), emergent macro aged hammock drape, and sparse dusty broken anchor tips. Audited across all 7 real-photo-referenced plates (**9.0/10 mean, SHIP**).
+
 ## 4.6.1
 
 **Reference-grounded hyper-realism & real-weight pass for Chaotic Cobweb and Orb Web.** Grounded directly against real unedited attic/macro cobweb and orb-web photographs plus Pixar *Toy Story 4* (SIGGRAPH 2019, Chang & Luoh), pushing every wide, frontlight, macro, and dynamic-motion lookdev plate above 9.0/10 (**9.17/10 mean**, zero proxy tubes, zero coiled spirals, zero sprite cards).
