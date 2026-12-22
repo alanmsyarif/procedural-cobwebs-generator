@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.6.0
+
+**Hyper-realistic spider silk optics, micro-geometry, and physical weight for both Orb Web and Chaotic Cobweb.** Deepens the biomechanics, micro-scale Strandify geometry, and Cycles/EEVEE fiber shading without adding extra web modes or UI bloat.
+
+- **Unified Orb Web biomechanics & 3-zone Araneidae anatomy.** Orb Web now runs through the same Force Density Method (FDM) form-finding and edge-colored XPBD pipeline as Chaotic Cobweb: eccentric upper hub, delicate open inner hub lacework, a distinct radial-only free zone, concave tensioned outer frame cables, >15x radial-vs-spiral stiffness contrast, 4.7x frame-to-spiral thickness hierarchy, and strictly downward (`-Z`) catenary capture spirals.
+- **Heterogeneous dust mass-loading (real physical weight).** Both Orb Web (driven gently by Damage) and Chaotic Cobweb (driven by Age / Weathering, spatial clump attractors, catenary bellies, and tangle knots) populate `swf_dust_load`. The GPU XPBD solver couples `swf_dust_load` directly into per-vertex inertial mass (`1 + 4.5 * dust_load`, up to 5.5x heavier) and aerodynamic drag (`+45%`), so dusty drapes visibly hang heavier and oscillate more slowly than clean draglines.
+- **Micro-geometry & camera-aware sub-pixel coverage (Strandify v19).**
+  - Physical micron-scale defaults (`Strand Radius = 0.000095 m`, `Smooth Segments = 8`) with active-camera distance clamping (`r_min = d_cam * 0.00024`) and `swf_coverage` optical energy conservation across `0.5 m` to `6 m`+.
+  - **Plateau-Rayleigh Glue Beads** on Orb Web capture spirals (`swf_glue_zone > 0.5`): rhythmic primary + secondary satellite refractive glass droplets (`IOR = 1.40`) keeping dry radials and frame cables droplet-free.
+  - **Tangled Fibrous Dust Floccules** on heavy cobweb drapes: irregular curled micro-fiber tufts + jagged lint flakes gated by 3D spatial patches and anchored cleanly to the strand tangent, plus tapered wispy broken tips (`swf_free_tip`) and subtle piriform **Anchor Pads**.
+  - Optional **Render as Curves** toggle (defaults to smooth-shaded dielectric tubes so Cycles renders `MESH` objects reliably out of the box).
+- **Strictly energy-conserving dielectric silk shader (Silk v7, Dust v4, Glue v4, Dew v2).** Eliminates `AddShader`; blends `Principled Hair BSDF` (Chiang, `IOR = 1.54`, for Curves) and dielectric forward-scattering refraction/translucency + Fresnel specular (for smooth Mesh tubes) with `swf_dust_load`, `swf_coverage`, and soft `Is Shadow Ray` shadows. Verified via headless Blender 5.2 Cycles White-Furnace (`max = 1.0007`) and Backlight/Front-light contrast (`71.71x`) gates.
+- **Topology-aware cobweb deterioration & permanent photoreal physics suite.** Severs long flexible `SILK_TANGLE` spans at their lower junction so broken filaments hang cleanly downward without rigid whisker stubs; adds `test_photoreal.py` covering Orb biomechanics, dust mass-loading, dust clustering, and still-air Orb stability.
+
 ## 4.5.0
 
 **Chaotic Cobweb biomechanics and physics.** Deepens `CHAOS` mode across

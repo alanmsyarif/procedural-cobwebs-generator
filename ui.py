@@ -691,6 +691,10 @@ class ARN_PT_main(Panel):
         else:
             sgrp = smod.node_group
             draw_modifier_input(col, smod, sgrp, "Strand Radius")
+            draw_modifier_input(col, smod, sgrp, "Render as Curves")
+            col.separator()
+            draw_modifier_input(col, smod, sgrp, "Glue Beads")
+            draw_modifier_input(col, smod, sgrp, "Dust Floccules")
             col.separator()
             draw_modifier_input(col, smod, sgrp, "Synth Web")
             draw_modifier_input(col, smod, sgrp, "Show Tension")

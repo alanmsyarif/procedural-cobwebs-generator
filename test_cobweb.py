@@ -363,7 +363,8 @@ class CpuCobwebSolver:
                     tang[i] = dirs[0]
                     has_t[i] = True
 
-            v = (old_p - self.prev) / h_dt + g_vec[None, :] * h_dt
+            prev_p = self.prev.copy()
+            v = (old_p - prev_p) / h_dt + g_vec[None, :] * h_dt
             self.prev = old_p.copy()
 
             drag_m = free & (self.drag_scale > 0.0)
@@ -384,7 +385,7 @@ class CpuCobwebSolver:
 
             leg_m = free & (self.drag_scale <= 0.0)
             if leg_m.any():
-                vel = (old_p[leg_m] - self.prev[leg_m]) * damp_sub
+                vel = (old_p[leg_m] - prev_p[leg_m]) * damp_sub
                 self.pos[leg_m] = (old_p[leg_m] + vel
                                    + (g_vec[None, :] + u_air[leg_m]) * dt2)
 

@@ -47,7 +47,7 @@ from .constants import (
     A_PIN, A_SHOT, A_NOTEAR, A_GPU_POS, A_BROKEN, A_TENSION, A_EMIT,
     P_EMITTER, P_EMIT_AT, A_SILK_CLASS, A_COMPLIANCE, A_TEAR_SCALE,
     A_YIELD_STRAIN, A_HYSTERESIS, A_PIN_BREAK, A_RAD_SCALE, A_DRAG_SCALE,
-    SILK_FRAME,
+    A_DUST_LOAD, SILK_FRAME,
 )
 
 _W = 1024
@@ -974,12 +974,14 @@ def _color_edges(edges, n):
 
 
 def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
-                        seed):
+                        seed, pos=None):
     """Topology-aware cobweb deterioration: instead of deleting random
     isolated micro-edges (which turns strands into floating confetti), group
-    contiguous degree-2 non-frame spans and cut one midpoint edge per chosen
-    span, plus release a fraction of weak secondary/gumfoot pins so intact
-    severed filaments drape naturally during pre-warm."""
+    contiguous degree-2 SILK_TANGLE spans (at least 4 edges and >= 0.12 m when
+    pos is provided) and break the LOWER endpoint edge at its junction so each
+    severed filament drapes softly as a long flexible hanging strand without
+    leaving stiff protruding needle stubs, plus selectively release weak
+    basal pins attached to multi-edge or tangle-rooted drapes."""
     m = len(edges)
     broken = np.zeros(m, np.float32)
     pin_out = pin.copy()
@@ -994,13 +996,14 @@ def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
         adj[ia].append((e, ib))
         adj[ib].append((e, ia))
 
+    # 1 = SILK_TANGLE (never cut stiff SILK_FRAME=0 or SILK_GUMFOOT=2 spans)
+    tangle_cls = 1
     visited = np.zeros(m, np.bool_)
     spans = []
     for e0 in range(m):
-        if visited[e0] or silk_cls[e0] == SILK_FRAME:
+        if visited[e0] or silk_cls[e0] != tangle_cls:
             continue
-        # Walk both directions along degree-2 interior chains of same class
-        cls0 = silk_cls[e0]
+        # Walk both directions along degree-2 interior tangle chains
         chain = [e0]
         visited[e0] = True
         for side in (0, 1):
@@ -1012,7 +1015,7 @@ def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
                 if not nxt:
                     break
                 ne, nv = nxt[0]
-                if visited[ne] or silk_cls[ne] != cls0:
+                if visited[ne] or silk_cls[ne] != tangle_cls:
                     break
                 visited[ne] = True
                 branch.append(ne)
@@ -1023,15 +1026,80 @@ def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
                 chain.extend(branch)
         spans.append(chain)
 
+    rem_deg = counts.copy()
     for chain in spans:
+        if len(chain) < 4:
+            continue
+        if pos is not None:
+            c_len = sum(
+                float(np.linalg.norm(pos[edges[e, 1]] - pos[edges[e, 0]]))
+                for e in chain
+            )
+            if c_len < 0.12:
+                continue
         if rnd.random() < deteriorate:
-            mid = chain[len(chain) // 2]
-            broken[mid] = 1.0
+            # Identify outer junction endpoints of chain[0] and chain[-1]
+            e0_a, e0_b = int(edges[chain[0], 0]), int(edges[chain[0], 1])
+            e1_set = {int(edges[chain[1], 0]), int(edges[chain[1], 1])}
+            v_start = e0_a if e0_a not in e1_set else e0_b
 
-    # Release a fraction of weak/breakable secondary pins into hanging drapes
+            el_a, el_b = int(edges[chain[-1], 0]), int(edges[chain[-1], 1])
+            ep_set = {int(edges[chain[-2], 0]), int(edges[chain[-2], 1])}
+            v_end = el_a if el_a not in ep_set else el_b
+
+            if pos is not None:
+                # Always sever the LOWER endpoint so the filament hangs
+                # smoothly downward from the higher junction without leaving
+                # upward-pointing wire stubs.
+                z_start = float(pos[v_start, 2])
+                z_end = float(pos[v_end, 2])
+                if z_start < z_end:
+                    end_e, v_cut = chain[0], v_start
+                elif z_end < z_start:
+                    end_e, v_cut = chain[-1], v_end
+                else:
+                    pick = rnd.choice((0, -1))
+                    end_e = chain[pick]
+                    v_cut = v_start if pick == 0 else v_end
+            else:
+                pick = rnd.choice((0, -1))
+                end_e = chain[pick]
+                v_cut = v_start if pick == 0 else v_end
+
+            # Never strip an unpinned junction below degree 2 (prevents
+            # turning a Y-junction into a stiff upward-pointing dead trunk)
+            if rem_deg[v_cut] <= 2 and pin_out[v_cut] < 0.5:
+                continue
+            broken[end_e] = 1.0
+            rem_deg[int(edges[end_e, 0])] -= 1
+            rem_deg[int(edges[end_e, 1])] -= 1
+
+    # Selectively release weak/breakable basal pins only when the incident
+    # span is >= 3 edges long or connects into a flexible tangle drape
+    # (never release isolated 1-2 edge stiff vertical gumfoot spikes).
     for i in range(n):
         if pin_out[i] > 0.5 and pin_break[i] > 0.0:
-            if rnd.random() < deteriorate * 0.45:
+            if pos is not None and adj[i]:
+                zi = float(pos[i, 2])
+                if not any(float(pos[nb, 2]) >= zi - 0.02 for _, nb in adj[i]):
+                    continue
+            ok_pin = False
+            for e_inc, nb in adj[i]:
+                c_edges = 1
+                cur_e, cur_v = e_inc, nb
+                while counts[cur_v] == 2 and pin_out[cur_v] < 0.5:
+                    nxt = [p for p in adj[cur_v] if p[0] != cur_e]
+                    if not nxt:
+                        break
+                    cur_e, cur_v = nxt[0]
+                    c_edges += 1
+                has_tangle = any(
+                    silk_cls[e2] == tangle_cls for e2, _ in adj[cur_v]
+                )
+                if c_edges >= 3 or has_tangle:
+                    ok_pin = True
+                    break
+            if ok_pin and rnd.random() < deteriorate * 0.25:
                 pin_out[i] = 0.0
 
     return broken, pin_out
@@ -1108,6 +1176,10 @@ class NativeState:
         pin_break, has_pb = _read_f(A_PIN_BREAK, 'POINT', n, 0.0)
         rad_scale, _ = _read_f(A_RAD_SCALE, 'POINT', n, 1.0)
         drag_scale, _ = _read_f(A_DRAG_SCALE, 'POINT', n, 0.0)
+        dust_load, _ = _read_f(A_DUST_LOAD, 'POINT', n, 0.0)
+        dust_load = np.clip(dust_load, 0.0, 1.0)
+        # Fuzzy dust floccules catch air currents more strongly
+        drag_scale = (drag_scale * (1.0 + 0.45 * dust_load)).astype(np.float32)
         self.use_xpbd = bool(has_xpbd and m > 0)
         self.has_pin_break = bool(has_pb and (pin_break > 0.0).any())
 
@@ -1130,7 +1202,7 @@ class NativeState:
             if has_cls:
                 broken, pin = _deteriorate_cobweb(
                     edges, counts, silk_cls, pin, pin_break,
-                    g.deteriorate, g.seed)
+                    g.deteriorate, g.seed, pos=pos)
             else:
                 broken = np.zeros(m, np.float32)
                 rnd = random.Random(g.seed)
@@ -1147,9 +1219,10 @@ class NativeState:
             broken[nt & (broken < 0.5)] = -1.0
 
         # Per-vertex inverse mass: physical half-edge mass L * r^2 for XPBD
-        # (subdivision-invariant total strand mass), with a gentle 5x outlier
-        # cap relative to median inv_mass so tiny junction ties never create
-        # extreme mass-ratio instabilities. Unit mass for legacy webs.
+        # (subdivision-invariant total strand mass) scaled by clustered dust
+        # weight (1 + 4.5 * dust_load, up to 5.5x heavier), with a 5x outlier
+        # cap ONLY for ultra-light slivers (inv_m > 5 * median), leaving
+        # heavy dust-loaded vertices uncapped. Unit mass for legacy webs.
         if self.use_xpbd:
             el0 = np.linalg.norm(pos[edges[:, 0]] - pos[edges[:, 1]], axis=1)
             er = 0.5 * (rad_scale[edges[:, 0]] + rad_scale[edges[:, 1]])
@@ -1157,6 +1230,7 @@ class NativeState:
             mass = np.zeros(n, np.float64)
             np.add.at(mass, edges[:, 0], hm)
             np.add.at(mass, edges[:, 1], hm)
+            mass *= (1.0 + 4.5 * dust_load.astype(np.float64))
             inv_m = 1.0 / np.maximum(mass, 1e-5)
             pos_m = inv_m[mass > 1e-5]
             if len(pos_m):

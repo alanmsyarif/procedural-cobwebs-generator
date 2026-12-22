@@ -25,7 +25,7 @@
 bl_info = {
     "name": "Arachne",
     "author": "Amsy",
-    "version": (4, 5, 0),
+    "version": (4, 6, 0),
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar (N) > Arachne",
     "description": "Procedural webs with a native-GPU tearing solver, "

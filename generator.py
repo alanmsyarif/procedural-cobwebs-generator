@@ -33,6 +33,7 @@ from .constants import (
     A_PIN, A_SHOT, A_NOTEAR, A_EMIT, P_EMITTER, P_EMIT_AT,
     A_SILK_CLASS, A_COMPLIANCE, A_TEAR_SCALE, A_YIELD_STRAIN,
     A_HYSTERESIS, A_PIN_BREAK, A_RAD_SCALE, A_DRAG_SCALE,
+    A_DUST_LOAD, A_GLUE_ZONE,
     SILK_FRAME, SILK_TANGLE, SILK_GUMFOOT,
 )
 
@@ -456,184 +457,533 @@ def regenerate_live(context, p):
             pass
 
 
-def _build_orb(context, p):
-    rnd = random.Random(p.seed)
-    bm = bmesh.new()
+def _build_orb_core(p):
+    """Pure-NumPy biomechanical Araneus orb-web builder with FDM form-finding.
 
-    R, N = p.radials, p.rings
-    hub = p.radius * p.hub_factor
+    Constructs:
+      * Eccentric upper hub (+0.08 * radius along +Z in vertical XZ plane).
+      * Closed outer structural frame polygon suspended by pinned anchor
+        cables, relaxed via Force Density Method (_solve_fdm) into concave
+        scalloped perimeter arcs before subdivision.
+      * Distinct silk classes with >15x radial-vs-spiral stiffness contrast:
+        SILK_FRAME (anchors, outer frame, radials), SILK_GUMFOOT (non-sticky
+        inner hub spiral), and SILK_TANGLE (sticky capture spiral + tangles).
+      * Gravity-true downward (-Z) catenary sag on capture spiral segments,
+        strict glue_zone=1.0 on capture spiral interior vertices, and
+        spatially clustered dust_load driven gently by p.damage.
+    """
+    rnd = random.Random(int(p.seed))
+
+    R = max(int(p.radials), 3)
+    N = max(int(p.rings), 2)
+    radius = float(p.radius)
+    hub_factor = float(p.hub_factor)
+    jitter = float(p.jitter)
+    spiral_sag = float(p.spiral_sag)
+    damage = float(np.clip(p.damage, 0.0, 1.0))
+    asymmetry = float(p.asymmetry)
+    tangles = max(int(p.tangles), 0)
+    detail = max(int(p.detail), 1)
+    anchors = max(int(p.anchors), 1)
+    anchor_extend = float(p.anchor_extend)
+    plane = getattr(p, "plane", "XZ")
+
     two_pi = 2.0 * math.pi
+    hub_v = 0.08 * radius if plane == 'XZ' else 0.0
+    if N >= 4:
+        free = 2
+        hub_rings = 2  # rings 0, 1: tight inner hub lacework
+    else:
+        free = 1
+        hub_rings = 1
 
-    # smooth asymmetric radius multiplier around the circle
+    # Smooth asymmetric radius multiplier around the circle
     ph1 = rnd.uniform(0.0, two_pi)
     ph2 = rnd.uniform(0.0, two_pi)
 
     def rad_mult(j):
         a = two_pi * j / R
-        return 1.0 + p.asymmetry * (0.6 * math.sin(a + ph1)
-                                    + 0.4 * math.sin(2.0 * a + ph2))
+        return 1.0 + asymmetry * (0.6 * math.sin(a + ph1)
+                                  + 0.4 * math.sin(2.0 * a + ph2))
 
-    # base angles with jitter, plus per-ring angular drift (wavy radials)
+    # Base radial angles starting at top (+pi/2) for symmetric vertical layout
     base_ang = [
-        two_pi * j / R + rnd.uniform(-0.5, 0.5) * p.jitter * two_pi / R
+        two_pi * j / R + math.pi * 0.5
+        + rnd.uniform(-0.5, 0.5) * jitter * two_pi / R
         for j in range(R)
     ]
-    drift = [[0.0] * R]
-    for i in range(1, N):
-        drift.append([
-            drift[i - 1][j]
-            + rnd.uniform(-1.0, 1.0) * p.jitter * 0.35 * two_pi / R
-            for j in range(R)
-        ])
 
-    # non-uniform spacing between spiral turns
-    if N > 1:
-        w = [rnd.uniform(max(0.15, 1.0 - 0.8 * p.jitter),
-                         1.0 + 0.8 * p.jitter) for _ in range(N - 1)]
-        csum = [0.0]
-        for x in w:
-            csum.append(csum[-1] + x)
-        ring_r = [hub + (p.radius - hub) * (csum[i] / csum[-1])
-                  for i in range(N)]
+    # True Araneidae radial zoning:
+    #   Zone 1 (inner hub lace): ring 0 (~0.036R) and ring 1 (~0.075R)
+    #   Zone 2 (empty radial-only Free Zone): wide gap from 0.075R to 0.175R
+    #   Zone 3 (sticky capture spiral): rings free..N-1 from 0.175R to 0.92R
+    outer_spiral = 0.92
+    if N >= 4:
+        hub_r0 = min(max(0.036, hub_factor * 0.45), 0.055)
+        hub_r1 = min(max(0.075, hub_factor * 0.95), 0.105)
+        free_outer = max(0.175, hub_r1 + 0.095)
+        n_cap = N - free
+        if n_cap > 1:
+            w = [rnd.uniform(max(0.20, 1.0 - 0.65 * jitter),
+                             1.0 + 0.65 * jitter) for _ in range(n_cap - 1)]
+            csum = [0.0]
+            for x in w:
+                csum.append(csum[-1] + x)
+            cap_fracs = [
+                free_outer + (outer_spiral - free_outer) * (csum[k] / csum[-1])
+                for k in range(n_cap)
+            ]
+        else:
+            cap_fracs = [outer_spiral]
+        ring_frac = [hub_r0, hub_r1] + cap_fracs
+    elif N > 1:
+        inner_hub = min(max(hub_factor, 0.04), outer_spiral * 0.5)
+        ring_frac = [
+            inner_hub + (outer_spiral - inner_hub) * (i / (N - 1))
+            for i in range(N)
+        ]
     else:
-        ring_r = [p.radius]
+        ring_frac = [outer_spiral]
 
-    def place(x, y):
-        off = rnd.uniform(-1.0, 1.0) * p.jitter * 0.02 * p.radius
-        if p.plane == 'XZ':
-            return (x, off, y)
-        return (x, y, off)
+    def place(u, v, out_scale=1.0):
+        off = rnd.uniform(-1.0, 1.0) * jitter * 0.015 * radius * out_scale
+        if plane == 'XZ':
+            return np.array([u, off, v], dtype=np.float64)
+        return np.array([u, v, off], dtype=np.float64)
 
-    # vertex grid
-    pts = [[None] * R for _ in range(N)]
-    verts = [[None] * R for _ in range(N)]
-    for i in range(N):
-        for j in range(R):
-            a = base_ang[j] + drift[i][j]
-            r = ring_r[i] * rad_mult(j) \
-                * (1.0 + rnd.uniform(-1.0, 1.0) * p.jitter * 0.06)
-            x, y = math.cos(a) * r, math.sin(a) * r
-            pts[i][j] = (x, y)
-            verts[i][j] = bm.verts.new(place(x, y))
-    center = bm.verts.new(place(0.0, 0.0))
+    # ---- Coarse vertex graph ----
+    verts = []
+    pinned = set()
+    coarse_role = []  # 'hub', 'grid', 'rim', 'anchor'
 
-    def edge(a, b):
-        if a is b:
-            return
-        try:
-            bm.edges.new((a, b))
-        except ValueError:  # already exists
-            pass
+    def add_vert(co, role, is_pin=False):
+        idx = len(verts)
+        verts.append(np.asarray(co, dtype=np.float64))
+        coarse_role.append(role)
+        if is_pin:
+            pinned.add(idx)
+        return idx
 
-    def perp(pa, pb):
-        dx, dy = pb[0] - pa[0], pb[1] - pa[1]
-        length = math.hypot(dx, dy) or 1.0
-        s = 1.0 if rnd.random() < 0.5 else -1.0
-        return (-dy / length * s, dx / length * s)
+    c_idx = add_vert(place(0.0, hub_v, out_scale=0.35), 'hub', False)
 
-    def chain2d(va, pa, vb, pb, segs, sag, sag_dir):
-        """Connect va->vb through sub-points drooping toward sag_dir."""
-        if segs <= 1:
-            edge(va, vb)
-            return
-        dx, dy = pb[0] - pa[0], pb[1] - pa[1]
-        length = math.hypot(dx, dy)
-        prev = va
-        for s in range(1, segs):
-            t = s / segs
-            d = math.sin(math.pi * t) * sag * length
-            jx = rnd.uniform(-1.0, 1.0) * p.jitter * 0.05 * length
-            jy = rnd.uniform(-1.0, 1.0) * p.jitter * 0.05 * length
-            v = bm.verts.new(place(pa[0] + dx * t + sag_dir[0] * d + jx,
-                                   pa[1] + dy * t + sag_dir[1] * d + jy))
-            edge(prev, v)
-            prev = v
-        edge(prev, vb)
-
-    segs = p.detail + 1
-    free = max(1, int(round(N * 0.12)))  # spiral-free zone near the hub
-
-    # ---- capture spiral: scalloped, with damage gaps ----
-    flat = [(i, j) for i in range(N) for j in range(R)]
-    for k in range(len(flat) - 1):
-        i, j = flat[k]
-        i2, j2 = flat[k + 1]
-        if i < free:
-            continue
-        if rnd.random() < p.damage:
-            continue
-        pa, pb = pts[i][j], pts[i2][j2]
-        mx, my = (pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5
-        ml = math.hypot(mx, my) or 1.0
-        inward = (-mx / ml, -my / ml)  # scallops droop toward the hub
-        sag = p.spiral_sag * rnd.uniform(0.4, 1.3)
-        chain2d(verts[i][j], pa, verts[i2][j2], pb, segs, sag, inward)
-
-    # ---- radials: taut with tiny wobble, rare breaks + hub spokes ----
+    grid = [[0] * R for _ in range(N)]
+    rim = [0] * R
     for j in range(R):
-        if rnd.random() >= p.damage * 0.3:
-            chain2d(center, (0.0, 0.0), verts[0][j], pts[0][j], segs,
-                    p.spiral_sag * 0.05 * rnd.random(),
-                    perp((0.0, 0.0), pts[0][j]))
-        for i in range(N - 1):
-            if rnd.random() < p.damage * 0.3:
+        a = base_ang[j]
+        rr = radius * rad_mult(j)
+        ru, rv = math.cos(a) * rr, math.sin(a) * rr
+        for i in range(N):
+            frac = ring_frac[i] * (1.0 + rnd.uniform(-1.0, 1.0) * jitter * 0.04)
+            frac = min(max(frac, 0.02), 0.95)
+            role = 'hub' if i < hub_rings else 'grid'
+            grid[i][j] = add_vert(
+                place(ru * frac, hub_v + (rv - hub_v) * frac), role, False
+            )
+        rim[j] = add_vert(place(ru, rv, out_scale=0.5), 'rim', False)
+
+    # ---- Coarse edges + FDM force densities ----
+    segs = []
+    seg_cls = []
+    seg_kind = []  # 'anchor', 'frame', 'radial', 'hub', 'capture'
+    q_edges = []
+
+    def add_seg(ia, ib, cls, kind, q_val):
+        segs.append([ia, ib])
+        seg_cls.append(cls)
+        seg_kind.append(kind)
+        q_edges.append(float(q_val))
+
+    # Evenly spaced anchor cables extending past the rim to pinned endpoints
+    n_anc = max(1, min(anchors, R))
+    anc_js = []
+    for k in range(n_anc):
+        jj = int(round(k * R / n_anc)) % R
+        if jj not in anc_js:
+            anc_js.append(jj)
+    anc_rim_indices = [rim[j] for j in anc_js]
+    q_frame = 4.5
+    q_anchor = q_frame * (0.35 / max(anchor_extend, 0.12))
+    for j in anc_js:
+        a = base_ang[j]
+        r_a = radius * rad_mult(j) * (1.0 + anchor_extend)
+        a_idx = add_vert(
+            place(math.cos(a) * r_a, math.sin(a) * r_a, out_scale=0.35),
+            'anchor', True
+        )
+        add_seg(rim[j], a_idx, SILK_FRAME, 'anchor', q_anchor)
+
+    # Closed outer structural frame polygon connecting rim endpoints
+    for j in range(R):
+        add_seg(rim[j], rim[(j + 1) % R], SILK_FRAME, 'frame', q_frame)
+
+    # Open hub lace spokes: connect ONLY 4-6 evenly spaced thin lace threads
+    # from c_idx to ring 0 so the tiny ~0.035R spider-sitting hub stays airy
+    # with zero 20-spoke bullseye dot and zero giant hollow octagon.
+    n_lace = min(6, max(4, R // 3))
+    lace_js = []
+    for k in range(n_lace):
+        jj = int(round(k * R / n_lace)) % R
+        if jj not in lace_js:
+            lace_js.append(jj)
+    q_hub = 1.2
+    for j in lace_js:
+        add_seg(c_idx, grid[0][j], SILK_GUMFOOT, 'hub', 1.5)
+
+    # Dry radial spokes starting cleanly at ring 0 (grid[0][j] -> rim[j]):
+    # scale force density inversely by planned segment length, with softer
+    # force density across the Free Zone bridge (grid[1] -> grid[2]) so FDM
+    # preserves a clear ~2.5-3x spiral-free gap around the inner hub mesh.
+    rad_tmp = []
+    rad_lens = []
+    for j in range(R):
+        chain = [grid[i][j] for i in range(N)] + [rim[j]]
+        for idx_s, (u, v) in enumerate(zip(chain[:-1], chain[1:])):
+            # Keep hub/free-zone spokes and outer rim mooring intact; allow
+            # rare breaks only on interior capture-zone radial spans
+            if free <= idx_s < N - 1 and rnd.random() < damage * 0.15:
                 continue
-            pa, pb = pts[i][j], pts[i + 1][j]
-            chain2d(verts[i][j], pa, verts[i + 1][j], pb, segs,
-                    p.spiral_sag * 0.08 * rnd.random(), perp(pa, pb))
+            L = float(np.linalg.norm(verts[v] - verts[u]))
+            rad_tmp.append((u, v, j, idx_s, L))
+            rad_lens.append(L)
+    L_ref = float(np.mean(rad_lens)) if rad_lens else (radius / max(N, 1))
+    q_radial = 2.6
+    for u, v, j, idx_s, L in rad_tmp:
+        ecc = (1.0 + 0.22 * math.sin(base_ang[j])) if plane == 'XZ' else 1.0
+        hub_taper = 0.50 + 0.70 * (idx_s / max(N - 1, 1))
+        if N >= 4 and idx_s == hub_rings - 1:
+            hub_taper *= 0.52
+        q_r = q_radial * (L_ref / max(L, 1e-4)) * ecc * hub_taper
+        add_seg(u, v, SILK_FRAME, 'radial', q_r)
 
-    # ---- anchor threads past the rim; endpoints pinned ----
-    anchor_ends = []
-    step = max(1, R // p.anchors)
-    for j in range(0, R, step):
-        if len(anchor_ends) >= p.anchors:
-            break
-        a = base_ang[j] + drift[N - 1][j]
-        dx, dy = math.cos(a), math.sin(a)
-        prev = verts[N - 1][j]
-        for s in range(1, 4):
-            rr = p.radius * rad_mult(j) * (1.0 + p.anchor_extend * s / 3.0)
-            v = bm.verts.new(place(dx * rr, dy * rr))
-            edge(prev, v)
-            prev = v
-        anchor_ends.append(prev)
+    # Non-sticky inner hub lacework (SILK_GUMFOOT) on rings 0 .. hub_rings - 1.
+    # Hoop force density scales with (R / 20)^2 so the inner hub ring stays
+    # tightly balanced around r ~ 0.036R across any radial count R, leaving
+    # a clean radial-only Free Zone before capture spiral starts at i >= free.
+    r_scale2 = (R / 20.0) ** 2
+    for i in range(hub_rings):
+        q_ring = (4.0 if i == 0 else 1.1) * r_scale2
+        for j in range(R):
+            j2 = (j + 1) % R
+            add_seg(grid[i][j], grid[i][j2], SILK_GUMFOOT, 'hub', q_ring)
 
-    # ---- slack tangle threads drooping across the web ----
-    for _ in range(p.tangles):
+    # Sticky capture spiral (SILK_TANGLE, low force density, with damage gaps)
+    q_spiral = 0.35
+    for i in range(free, N):
+        for j in range(R):
+            if rnd.random() < damage:
+                continue
+            j2 = (j + 1) % R
+            i2 = i + (1 if j + 1 == R else 0)
+            if i2 < N:
+                add_seg(grid[i][j], grid[i2][j2], SILK_TANGLE, 'capture',
+                        q_spiral)
+
+    # ---- Force Density Method static equilibrium ----
+    # Only run FDM when >= 3 pinned anchors span the perimeter; fewer than 3
+    # anchors would collapse the plane into a 1D line or point.
+    if len(pinned) >= 3:
+        grav_w = 0.002 if plane == 'XZ' else 0.001
+        verts_eq, fdm_residual = _solve_fdm(
+            verts, segs, pinned, q_edges, gravity_weight=grav_w
+        )
+    else:
+        verts_eq = np.asarray(verts, dtype=np.float64)
+        fdm_residual = 0.0
+
+    # ---- Silk mechanics table (>15x radial-vs-spiral stiffness contrast) ----
+    # (compliance_per_len, tear_scale, yield_strain, hysteresis)
+    mat_table = (
+        (0.000008, 1.45, 0.14, 0.55),  # SILK_FRAME (anchors/frame/radials)
+        (0.000140, 2.30, 0.07, 0.72),  # SILK_TANGLE (capture spiral/tangles)
+        (0.000035, 1.50, 0.10, 0.60),  # SILK_GUMFOOT (inner hub lace)
+    )
+    # Biological 4.7x thickness hierarchy across orb silk roles
+    kind_rad = {
+        'anchor':  1.60,
+        'frame':   1.60,
+        'radial':  0.88,
+        'hub':     0.45,
+        'capture': 0.34,
+        'tangle':  0.42,
+    }
+
+    n_coarse = len(verts_eq)
+    coarse_rad = np.full(n_coarse, 0.45, dtype=np.float32)
+    for (ia, ib), kind in zip(segs, seg_kind):
+        r = kind_rad[kind]
+        if r > coarse_rad[ia]:
+            coarse_rad[ia] = r
+        if r > coarse_rad[ib]:
+            coarse_rad[ib] = r
+
+    out_verts = [verts_eq[i].copy() for i in range(n_coarse)]
+    out_pin = [i in pinned for i in range(n_coarse)]
+    out_pin_break = [0.0] * n_coarse
+    out_rad = [float(r) for r in coarse_rad]
+    out_drag = [float(1.0 / max(r, 0.25)) for r in coarse_rad]
+    # Coarse junctions sit on radials/frame/hub -> glue_zone = 0.0
+    out_glue = [0.0] * n_coarse
+    v_role = list(coarse_role)
+    v_belly = [0.0] * n_coarse
+
+    out_edges = []
+    out_cls = []
+    out_comp = []
+    out_tear = []
+    out_yield = []
+    out_hyst = []
+    seen_edges = set()
+
+    def push_edge(u, v, cls):
+        if u == v:
+            return
+        key = (u, v) if u < v else (v, u)
+        if key in seen_edges:
+            return
+        seen_edges.add(key)
+        comp, tscale, ystr, hyst = mat_table[cls]
+        out_edges.append((u, v))
+        out_cls.append(cls)
+        out_comp.append(comp)
+        out_tear.append(tscale)
+        out_yield.append(ystr)
+        out_hyst.append(hyst)
+
+    # ---- Adaptive subdivision with gravity-true downward (-Z) catenary sag ----
+    # Radial spokes already carry N + 1 ring vertices so keep them unsubdivided
+    # to avoid long serial chains and sub-2mm slivers that cannot propagate
+    # tension in few Gauss-Seidel iterations.
+    segs_n = detail + 1
+    for (ia, ib), cls, kind in zip(segs, seg_cls, seg_kind):
+        a, b = verts_eq[ia], verts_eq[ib]
+        dvec = b - a
+        length = float(np.linalg.norm(dvec))
+        if length < 1e-9:
+            continue
+
+        if kind == 'radial':
+            n_sub = 1
+        elif kind == 'hub':
+            n_sub = 1
+        elif kind == 'capture':
+            if length >= 0.022:
+                n_sub = max(2, min(segs_n, int(length / 0.014)))
+            elif length >= 0.010:
+                n_sub = 2
+            else:
+                n_sub = 1
+        elif kind == 'frame':
+            n_sub = max(1, min(segs_n, int(length / 0.25)))
+        else:  # 'anchor'
+            n_sub = max(2, min(max(2, segs_n), int(length / 0.16)))
+
+        vz = abs(dvec[2]) / length
+        horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
+
+        if kind == 'capture':
+            horiz_eff = max(horiz, 0.35)
+            sag_base = 0.65 if plane == 'XZ' else 0.45
+            droop = (length * spiral_sag * sag_base * horiz_eff
+                     * rnd.uniform(0.65, 1.25))
+            is_glue = 1.0
+            jit_scale = 0.015
+        elif kind == 'hub':
+            droop = length * spiral_sag * 0.16 * horiz * rnd.uniform(0.6, 1.1)
+            is_glue = 0.0
+            jit_scale = 0.012
+        elif kind == 'frame':
+            droop = length * spiral_sag * 0.04 * horiz * rnd.uniform(0.5, 1.0)
+            is_glue = 0.0
+            jit_scale = 0.008
+        elif kind == 'anchor':
+            droop = length * spiral_sag * 0.03 * horiz * rnd.uniform(0.5, 1.0)
+            is_glue = 0.0
+            jit_scale = 0.006
+        else:  # 'radial'
+            droop = length * spiral_sag * 0.03 * horiz * rnd.uniform(0.5, 1.0)
+            is_glue = 0.0
+            jit_scale = 0.010
+
+        rad_c = kind_rad[kind]
+        drag_c = float(1.0 / max(rad_c, 0.25))
+        prev = ia
+        for s in range(1, n_sub):
+            t = s / n_sub
+            belly = 4.0 * t * (1.0 - t)
+            base_co = a + dvec * t
+            co = base_co.copy()
+            # Gravity-true downward (-Z) catenary sag, never upward
+            co[2] -= belly * droop
+            if jitter > 0.0:
+                co += (np.array([rnd.uniform(-1.0, 1.0) for _ in range(3)])
+                       * jitter * jit_scale * length)
+                if kind == 'capture' and droop > 1e-9:
+                    # Keep capture spiral scallops strictly below chord
+                    max_z = base_co[2] - 0.5 * belly * droop
+                    if co[2] > max_z:
+                        co[2] = max_z
+            vi = len(out_verts)
+            out_verts.append(co)
+            out_pin.append(False)
+            out_pin_break.append(0.0)
+            out_rad.append(rad_c)
+            out_drag.append(drag_c)
+            out_glue.append(is_glue)
+            v_role.append(kind)
+            v_belly.append(belly)
+            push_edge(prev, vi, cls)
+            prev = vi
+        push_edge(prev, ib, cls)
+
+    # ---- Slack tangle threads drooping across the relaxed web (glue=0) ----
+    hub_min = max(radius * hub_factor, 1e-3)
+    tangle_rad = kind_rad['tangle']
+    tangle_drag = float(1.0 / max(tangle_rad, 0.25))
+    for _ in range(tangles):
         i1, j1 = rnd.randrange(free, N), rnd.randrange(R)
         i2, j2 = rnd.randrange(free, N), rnd.randrange(R)
-        va, vb = verts[i1][j1], verts[i2][j2]
-        if va is vb:
+        va, vb = grid[i1][j1], grid[i2][j2]
+        if va == vb:
             continue
-        ca, cb = va.co.copy(), vb.co.copy()
-        length = (cb - ca).length
-        if length < hub:
+        ca, cb = verts_eq[va], verts_eq[vb]
+        dvec = cb - ca
+        length = float(np.linalg.norm(dvec))
+        if length < hub_min:
             continue
+        vz = abs(dvec[2]) / length
+        horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
+        droop = (length * max(spiral_sag, 0.15) * (0.45 + 0.55 * horiz)
+                 * rnd.uniform(0.5, 1.4))
+        n_t = max(2, min(segs_n + 2, int(length / 0.025)))
         prev = va
-        n = max(4, segs + 2)
-        for s in range(1, n):
-            t = s / n
-            co = ca.lerp(cb, t)
-            co.z -= math.sin(math.pi * t) * length \
-                * p.spiral_sag * rnd.uniform(0.4, 1.5)
-            co.x += rnd.uniform(-1.0, 1.0) * 0.03 * length
-            co.y += rnd.uniform(-1.0, 1.0) * 0.03 * length
-            v = bm.verts.new(co)
-            edge(prev, v)
-            prev = v
-        edge(prev, vb)
+        for s in range(1, n_t):
+            t = s / n_t
+            belly = 4.0 * t * (1.0 - t)
+            co = ca + dvec * t
+            co[2] -= belly * droop
+            co[0] += rnd.uniform(-1.0, 1.0) * 0.025 * length
+            co[1] += rnd.uniform(-1.0, 1.0) * 0.025 * length
+            vi = len(out_verts)
+            out_verts.append(co)
+            out_pin.append(False)
+            out_pin_break.append(0.0)
+            out_rad.append(tangle_rad)
+            out_drag.append(tangle_drag)
+            out_glue.append(0.0)
+            v_role.append('tangle')
+            v_belly.append(belly)
+            push_edge(prev, vi, SILK_TANGLE)
+            prev = vi
+        push_edge(prev, vb, SILK_TANGLE)
 
-    # ---- finalize: pins straight from live references (no ops were run) ----
-    bm.verts.index_update()
-    pin_indices = {v.index for v in anchor_ends}
+    # ---- Spatially clustered dust load driven gently by p.damage ----
+    # More damaged/older orbs gather localized dust specks on tangle threads
+    # and outer frame knots (0.0..0.45); fresh capture spirals stay clean
+    # (~0.0..0.08).
+    verts_arr = np.asarray(out_verts, dtype=np.float64)
+    n_out = len(verts_arr)
+    dust_rnd = random.Random(int(p.seed) * 7919 + 251)
+    dmg_fac = 0.12 + 0.88 * (damage ** 0.7) if damage > 0.0 else 0.08
+
+    # Bias spatial attractors toward outer rim knots and tangle vertices
+    cand_pts = [
+        i for i, r in enumerate(v_role) if r in ('rim', 'tangle')
+    ]
+    if not cand_pts:
+        cand_pts = list(range(n_out))
+    n_clumps = dust_rnd.randint(4, 7)
+    clump_centers = []
+    clump_radii = []
+    clump_strengths = []
+    for _ in range(n_clumps):
+        ci = dust_rnd.choice(cand_pts)
+        clump_centers.append(verts_arr[ci])
+        clump_radii.append(max(radius * dust_rnd.uniform(0.14, 0.28), 1e-4))
+        clump_strengths.append(dust_rnd.uniform(0.65, 1.0))
+
+    clump_field = np.zeros(n_out, dtype=np.float64)
+    for c_pos, c_rad, c_str in zip(clump_centers, clump_radii, clump_strengths):
+        d2 = np.sum((verts_arr - c_pos[None, :]) ** 2, axis=1)
+        g_val = c_str * np.exp(-0.5 * d2 / (c_rad * c_rad))
+        clump_field = np.maximum(clump_field, g_val)
+
+    out_dust = np.zeros(n_out, dtype=np.float32)
+    for i in range(n_out):
+        role = v_role[i]
+        cf = float(clump_field[i])
+        belly = float(v_belly[i])
+        jitter_d = dust_rnd.uniform(0.92, 1.08)
+        if role == 'tangle':
+            val = (0.09 + 0.36 * (0.40 + 0.60 * belly) * cf) * dmg_fac
+            val = min(val * jitter_d, 0.45)
+        elif role == 'rim':
+            val = (0.04 + 0.39 * cf) * dmg_fac
+            val = min(val * jitter_d, 0.45)
+        elif role == 'hub':
+            val = (0.03 + 0.24 * cf) * dmg_fac
+            val = min(val * jitter_d, 0.32)
+        elif role == 'capture':
+            val = (0.005 + 0.072 * cf) * dmg_fac
+            val = min(val * jitter_d, 0.08)
+        elif role in ('frame', 'anchor', 'radial', 'grid'):
+            val = (0.015 + 0.18 * cf) * dmg_fac
+            val = min(val * jitter_d, 0.25)
+        else:
+            val = 0.0
+        out_dust[i] = float(max(0.0, val))
+
+    return {
+        "verts": verts_arr,
+        "edges": np.asarray(out_edges, dtype=np.int32),
+        "pin": np.asarray(out_pin, dtype=np.bool_),
+        "pin_break": np.asarray(out_pin_break, dtype=np.float32),
+        "rad_scale": np.asarray(out_rad, dtype=np.float32),
+        "drag_scale": np.asarray(out_drag, dtype=np.float32),
+        "dust_load": out_dust,
+        "glue_zone": np.asarray(out_glue, dtype=np.float32),
+        "silk_class": np.asarray(out_cls, dtype=np.int32),
+        "compliance": np.asarray(out_comp, dtype=np.float32),
+        "tear_scale": np.asarray(out_tear, dtype=np.float32),
+        "yield_strain": np.asarray(out_yield, dtype=np.float32),
+        "hysteresis": np.asarray(out_hyst, dtype=np.float32),
+        "coarse": {
+            "verts": verts_eq,
+            "segs": segs,
+            "seg_cls": seg_cls,
+            "pinned": pinned,
+            "q_edges": np.asarray(q_edges, dtype=np.float64),
+            "fdm_residual": fdm_residual,
+            "hub_index": c_idx,
+            "rim_indices": list(rim),
+            "anchor_rim_indices": list(anc_rim_indices),
+        },
+    }
+
+
+def _build_orb(context, p):
+    data = _build_orb_core(p)
+    if data is None or len(data["edges"]) == 0:
+        return None
 
     me = bpy.data.meshes.new("SpiderWeb")
-    bm.to_mesh(me)
-    bm.free()
+    me.from_pydata(data["verts"].tolist(), data["edges"].tolist(), [])
+    me.update()
 
-    attr = me.attributes.new(A_PIN, 'BOOLEAN', 'POINT')
-    for idx in pin_indices:
-        attr.data[idx].value = True
+    def write_attr(name, dtype, domain, values):
+        attr = me.attributes.new(name, dtype, domain)
+        attr.data.foreach_set("value", values)
+
+    write_attr(A_PIN,          'BOOLEAN', 'POINT', data["pin"])
+    write_attr(A_PIN_BREAK,    'FLOAT',   'POINT', data["pin_break"])
+    write_attr(A_RAD_SCALE,    'FLOAT',   'POINT', data["rad_scale"])
+    write_attr(A_DRAG_SCALE,   'FLOAT',   'POINT', data["drag_scale"])
+    write_attr(A_DUST_LOAD,    'FLOAT',   'POINT', data["dust_load"])
+    write_attr(A_GLUE_ZONE,    'FLOAT',   'POINT', data["glue_zone"])
+    write_attr(A_SILK_CLASS,   'INT',     'EDGE',  data["silk_class"])
+    write_attr(A_COMPLIANCE,   'FLOAT',   'EDGE',  data["compliance"])
+    write_attr(A_TEAR_SCALE,   'FLOAT',   'EDGE',  data["tear_scale"])
+    write_attr(A_YIELD_STRAIN, 'FLOAT',   'EDGE',  data["yield_strain"])
+    write_attr(A_HYSTERESIS,   'FLOAT',   'EDGE',  data["hysteresis"])
 
     return me, "SpiderWeb"
 
@@ -1264,26 +1614,34 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
     mat_table = (
         # SILK_FRAME (major ampullate dragline: stiff, strong, thicker)
         (0.000008 * (1.0 + 0.45 * age), 1.45 * (1.0 - 0.20 * age),
-         0.14, 0.55, 0.18, 1.38 + 0.12 * age),
+         0.14, 0.55, 0.12, 1.35 + 0.10 * age),
         # SILK_TANGLE (viscid/capture fill: ~15x softer than frame,
         # hyper-extensible, high viscoelastic hysteresis, gossamer thin)
         (0.000120 * (1.0 + 0.55 * age), 2.15 * (1.0 - 0.20 * age),
-         0.07, 0.72, 1.00, 0.58 + 0.22 * age),
+         0.07, 0.72, 1.15, 0.42 + 0.18 * age),
         # SILK_GUMFOOT (pre-tensioned trap line: taut, moderate compliance)
         (0.000035 * (1.0 + 0.40 * age), 0.90,
-         0.10, 0.62, 0.06, 0.85 + 0.10 * age),
+         0.10, 0.62, 0.05, 0.72 + 0.08 * age),
     )
 
     # Coarse junction radius scale = max incident class thickness (+10% knot
     # reinforcement at interior branching junctions)
     n_coarse = len(verts_eq)
     coarse_rad = np.full(n_coarse, 0.58, dtype=np.float32)
+    coarse_has_frame = np.zeros(n_coarse, dtype=np.bool_)
+    coarse_has_tangle = np.zeros(n_coarse, dtype=np.bool_)
     for (ia, ib), cls in zip(segs, seg_cls):
         r = mat_table[cls][5]
         if r > coarse_rad[ia]:
             coarse_rad[ia] = r
         if r > coarse_rad[ib]:
             coarse_rad[ib] = r
+        if cls == SILK_FRAME:
+            coarse_has_frame[ia] = True
+            coarse_has_frame[ib] = True
+        elif cls == SILK_TANGLE:
+            coarse_has_tangle[ia] = True
+            coarse_has_tangle[ib] = True
     for i in range(n_coarse):
         if i not in pinned and deg[i] >= 3:
             coarse_rad[i] *= 1.10
@@ -1296,6 +1654,10 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
     # catch more air)
     drag_age = 1.0 + 0.35 * age
     out_drag = [float(drag_age / max(r, 0.25)) for r in coarse_rad]
+    # Per-vertex metadata for physically clustered dust assignment
+    v_cls = [-1] * n_coarse
+    v_belly = [0.0] * n_coarse
+    v_span_len = [0.0] * n_coarse
 
     out_edges = []
     out_cls = []
@@ -1324,7 +1686,7 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
     # Adaptive subdivision floor: normal spans get the full cobweb_detail + 1
     # segments, while short junction-to-junction ties avoid millimetre slivers
     # that create extreme mass ratios and premature tearing.
-    min_sub_len = max(p.cobweb_jump * 0.12, 0.025)
+    min_sub_len = max(p.cobweb_jump * 0.055, 0.018)
     for (ia, ib), cls in zip(segs, seg_cls):
         a, b = verts_eq[ia], verts_eq[ib]
         dvec = b - a
@@ -1332,6 +1694,8 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
         if length < 1e-9:
             continue
         segn = max(1, min(segn_max, int(length / min_sub_len)))
+        if cls == SILK_TANGLE and length >= 0.032:
+            segn = max(3, min(segn_max, int(length / min_sub_len)))
         # Horizontal projection: vertical gumfoot lines do not sag sideways
         vz = abs(dvec[2]) / length
         horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
@@ -1343,9 +1707,10 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
         prev = ia
         for s in range(1, segn):
             t = s / segn
+            belly = 4.0 * t * (1.0 - t)
             co = a + dvec * t
             # Small-sag catenary parabola 4*t*(1-t)
-            co[2] -= (4.0 * t * (1.0 - t)) * droop
+            co[2] -= belly * droop
             if p.jitter > 0.0:
                 co += (np.array([rnd.uniform(-1.0, 1.0) for _ in range(3)])
                        * p.jitter * 0.015 * length * (0.35 + 0.65 * sag_mult))
@@ -1355,17 +1720,122 @@ def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
             out_pin_break.append(0.0)
             out_rad.append(rad_c)
             out_drag.append(float(drag_age / max(rad_c, 0.25)))
+            v_cls.append(cls)
+            v_belly.append(belly)
+            v_span_len.append(length * horiz)
             push_edge(prev, vi, cls)
             prev = vi
         push_edge(prev, ib, cls)
 
+    # ---- Spatially clustered electrostatic dust load ----
+    # Driven by cobweb_age, biased strongly toward slack SILK_TANGLE catenary
+    # bellies (4*t*(1-t)), interior tangle junction knots, lower/mid drapes,
+    # and 4-8 deterministic spatial dust-clump attractors. Taut SILK_FRAME
+    # cables stay mostly clean (0.02..0.20) while clumped drapes accumulate
+    # heavy dust (0.50..0.95) at higher age.
+    verts_arr = np.asarray(out_verts, dtype=np.float64)
+    n_out = len(verts_arr)
+    dust_rnd = random.Random(int(p.seed) * 7919 + 137)
+    out_dust = np.zeros(n_out, dtype=np.float32)
+
+    if n_out > 0:
+        z_vals = verts_arr[:, 2]
+        z_min = float(z_vals.min())
+        z_max = float(z_vals.max())
+        z_span = max(z_max - z_min, 1e-6)
+        bbox_diag = float(np.linalg.norm(
+            verts_arr.max(axis=0) - verts_arr.min(axis=0)
+        ))
+        bbox_diag = max(bbox_diag, 1e-4)
+
+        # Pick 4-8 deterministic spatial dust-clump centers on lower/mid
+        # tangle vertices so clumps land directly on hanging drapes
+        tangle_cands = [
+            i for i in range(n_out)
+            if (i >= n_coarse and v_cls[i] == SILK_TANGLE)
+            or (i < n_coarse and i not in pinned and coarse_has_tangle[i]
+                and not coarse_has_frame[i])
+        ]
+        if not tangle_cands:
+            tangle_cands = [i for i in range(n_out) if not out_pin[i]]
+        if not tangle_cands:
+            tangle_cands = list(range(n_out))
+
+        low_mid = [
+            i for i in tangle_cands
+            if (verts_arr[i, 2] - z_min) / z_span <= 0.72
+        ]
+        pool = low_mid if len(low_mid) >= 4 else tangle_cands
+
+        n_clumps = dust_rnd.randint(4, 8)
+        clump_field = np.zeros(n_out, dtype=np.float64)
+        for _ in range(n_clumps):
+            ci = dust_rnd.choice(pool)
+            c_pos = verts_arr[ci]
+            c_rad = max(bbox_diag * dust_rnd.uniform(0.14, 0.28), 1e-4)
+            c_str = dust_rnd.uniform(0.70, 1.0)
+            d2 = np.sum((verts_arr - c_pos[None, :]) ** 2, axis=1)
+            g_val = c_str * np.exp(-0.5 * d2 / (c_rad * c_rad))
+            clump_field = np.maximum(clump_field, g_val)
+
+        age_drive = 0.08 + 0.92 * (max(age, 0.0) ** 0.55)
+        for i in range(n_out):
+            z_norm = (float(verts_arr[i, 2]) - z_min) / z_span
+            height_w = 0.58 + 0.42 * (1.0 - z_norm)
+            cf = float(clump_field[i])
+            jitter_d = dust_rnd.uniform(0.92, 1.08)
+
+            if i < n_coarse:
+                if i in pinned:
+                    raw = (0.02 + 0.10 * cf) * height_w * age_drive
+                    val = min(raw * jitter_d, 0.18)
+                elif coarse_has_frame[i]:
+                    knot_b = 1.15 if deg[i] >= 3 else 1.0
+                    raw = (0.03 + 0.15 * cf) * height_w * knot_b * age_drive
+                    val = min(raw * jitter_d, 0.20)
+                elif deg[i] >= 3:
+                    # Interior tangle junction knot catches electrostatic dust
+                    raw = (0.24 + 0.72 * cf) * height_w * age_drive
+                    val = min(raw * jitter_d, 0.95)
+                else:
+                    raw = (0.12 + 0.55 * cf) * height_w * age_drive
+                    val = min(raw * jitter_d, 0.85)
+            else:
+                cls = v_cls[i]
+                belly = float(v_belly[i])
+                if cls == SILK_TANGLE:
+                    raw = ((0.10 + 0.88 * (0.35 + 0.65 * belly) * cf)
+                           * height_w * age_drive)
+                    val = min(raw * jitter_d, 0.95)
+                elif cls == SILK_FRAME:
+                    raw = ((0.02 + 0.17 * (0.40 + 0.60 * belly) * cf)
+                           * height_w * age_drive)
+                    val = min(raw * jitter_d, 0.20)
+                else:  # SILK_GUMFOOT
+                    raw = (0.04 + 0.22 * cf) * height_w * age_drive
+                    val = min(raw * jitter_d, 0.30)
+            out_dust[i] = float(max(0.0, val))
+
+        # Post-subdivision gravity droop weighted by clustered dust load on
+        # interior non-pinned SILK_TANGLE vertices so aged dusty garlands
+        # hang noticeably heavier and deeper than clean taut frame cables.
+        if age > 0.0 and n_out > n_coarse:
+            for i in range(n_coarse, n_out):
+                if v_cls[i] == SILK_TANGLE and not out_pin[i]:
+                    verts_arr[i, 2] -= (
+                        float(v_belly[i]) * float(out_dust[i]) * age
+                        * float(v_span_len[i]) * 0.34
+                    )
+
     return {
-        "verts": np.asarray(out_verts, dtype=np.float64),
+        "verts": verts_arr,
         "edges": np.asarray(out_edges, dtype=np.int32),
         "pin": np.asarray(out_pin, dtype=np.bool_),
         "pin_break": np.asarray(out_pin_break, dtype=np.float32),
         "rad_scale": np.asarray(out_rad, dtype=np.float32),
         "drag_scale": np.asarray(out_drag, dtype=np.float32),
+        "dust_load": out_dust,
+        "glue_zone": np.zeros(n_out, dtype=np.float32),
         "silk_class": np.asarray(out_cls, dtype=np.int32),
         "compliance": np.asarray(out_comp, dtype=np.float32),
         "tear_scale": np.asarray(out_tear, dtype=np.float32),
@@ -1424,6 +1894,8 @@ def _build_cobweb(context, p, env_objs):
     write_attr(A_PIN_BREAK,    'FLOAT',   'POINT', data["pin_break"])
     write_attr(A_RAD_SCALE,    'FLOAT',   'POINT', data["rad_scale"])
     write_attr(A_DRAG_SCALE,   'FLOAT',   'POINT', data["drag_scale"])
+    write_attr(A_DUST_LOAD,    'FLOAT',   'POINT', data["dust_load"])
+    write_attr(A_GLUE_ZONE,    'FLOAT',   'POINT', data["glue_zone"])
     write_attr(A_SILK_CLASS,   'INT',     'EDGE',  data["silk_class"])
     write_attr(A_COMPLIANCE,   'FLOAT',   'EDGE',  data["compliance"])
     write_attr(A_TEAR_SCALE,   'FLOAT',   'EDGE',  data["tear_scale"])

@@ -23,8 +23,7 @@ vertices → **Pin / Unpin**.
 
 ## Web types
 
-**Orb Web** classic radial/spiral web. Scalloped sag, uneven spiral
-spacing, damage gaps, asymmetry, wavy radials, tangle threads.
+**Orb Web** classic radial/spiral web with *Araneidae* 3-zone anatomy (delicate inner hub lacework, clear radial-only free zone, eccentric upper hub, concave FDM-relaxed outer frame cables, >15x radial-vs-spiral stiffness contrast, downward catenary capture spirals, and rhythmic Plateau-Rayleigh glue beads on capture threads). Scalloped sag, uneven spiral spacing, damage gaps, asymmetry, wavy radials, tangle threads.
 
 **Chaotic Cobweb** spider-spun 3D webbing anchored to your scene
 geometry, combining *Theridiidae* 3-zone architecture (stiff structural
@@ -42,7 +41,8 @@ corner, prop or room and simulated spiders spin between the surfaces.
   surfaces below with weak breakaway basal anchors that pop loose before
   the frame tears.
 - **Age / Weathering** 0 = fresh taut house cobweb, 1 = aged dusty attic
-  drapes (softer compliance, heavier sag, weaker secondary anchors).
+  drapes (heavier dust mass-loading up to 5.5x vertex inertia, deeper
+  catenary sag, softer compliance, weaker secondary anchors).
 
 **Web Shot** strands fired from an emitter over time. Each shot leaves at
 its own frame, flies at **Shot Speed**, sticks where it hits. A miss keeps
@@ -140,12 +140,17 @@ Built on Blender's native GPU module, nothing to install.
 
 ## Rendering
 
-**Strandify** converts the simulated web to smooth silk tubes (Catmull-Rom,
-noisy radius). Three materials, switched on the modifier:
+**Strandify** converts the simulated web to micron-scale smooth silk geometry
+(Catmull-Rom, camera-aware sub-pixel coverage, structural radius coupling,
+tapered broken tips) plus class-specific micro-structures: **Glue Beads**
+(refractive Plateau-Rayleigh droplets strictly on Orb Web capture spirals),
+**Dust Floccules** (tangled fibrous lint tufts clustered on dusty drapes),
+**Anchor Pads** (piriform attachment discs), and optional **Render as Curves**.
+Three silk display modes, switched on the modifier:
 
 | | |
 |---|---|
-| **Silk** (default) | Dusty translucent natural silk, visible at grazing angles |
+| **Silk** (default) | Strictly energy-conserving dielectric spider silk (IOR 1.54) with grazing backlight sheen, subtle front-light translucency, localized dust blend, and soft shadow rays |
 | **Synth Web** | Synthetic web-fluid: shear-thinning, virtually solid at rest and turned fluid only by being fired, knitting into a nylon-related fibre on contact with air. Adhesion fades as it sets fresh thread reads wet and tacky, then goes matte and opaque, then blooms with ester powder. Timed by **Cure Frames** in the node tree (36 = 1.5 s at 24fps) |
 | **Show Tension** | Stretch heatmap, blue (rest) to red (about to tear) |
 
