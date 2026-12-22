@@ -4,7 +4,7 @@
 # version in __init__.py. Blender caches imported modules, so copying new
 # files into the addons folder changes nothing until scripts are reloaded —
 # the panel showing an older build than the Add-ons list is how that shows.
-BUILD = "4.6.0 photoreal silk & orb physics"
+BUILD = "4.6.1 Toy Story 4 cobweb dust & festoons"
 
 #
 # NOTE: the `swf_` prefix on attributes and custom properties below is
@@ -67,6 +67,7 @@ A_DRAG_SCALE   = "swf_drag_scale"   # POINT float: low-Re slender-body air drag 
 A_DUST_LOAD    = "swf_dust_load"    # POINT float: [0..1] clustered dust/lint weight (physics + lookdev)
 A_GLUE_ZONE    = "swf_glue_zone"    # POINT float: 1.0 on Orb Web sticky capture spirals, 0.0 elsewhere
 A_COVERAGE     = "swf_coverage"     # POINT float: r_phys / r_clamped sub-pixel optical coverage
+A_SLACK        = "swf_slack"        # POINT float: [0..1] unloaded slackness for organic micro-kinking
 
 SILK_FRAME   = 0
 SILK_TANGLE  = 1

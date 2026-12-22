@@ -19,7 +19,7 @@ from bpy.types import Operator
 
 from .constants import (
     GROUP_STRANDIFY, A_SHOT, A_RAD_SCALE, A_DUST_LOAD, A_GLUE_ZONE,
-    A_COVERAGE, A_PIN, MAT_DUST, MAT_GLUE,
+    A_COVERAGE, A_PIN, A_SLACK, MAT_DUST, MAT_GLUE,
     A_DEW_HOME, A_DEW_SIZE, A_DEW_FALL, A_DEW_PREV, A_DEW_RAND,
     A_DEW_NPOS, A_DEW_RESP, A_DEW_DET,
 )
@@ -41,12 +41,12 @@ def _build_group():
 
     iface.new_socket(name="Geometry", in_out='INPUT',
                      socket_type='NodeSocketGeometry')
-    sock_in(iface, "Strand Radius",      'NodeSocketFloat', 0.000095,
+    sock_in(iface, "Strand Radius",      'NodeSocketFloat', 0.000032,
             0.00001, 0.005)
     sock_in(iface, "Radius Variation",   'NodeSocketFloat', 0.4, 0.0, 1.0)
     sock_in(iface, "Radius Taper",       'NodeSocketFloat', 0.45, 0.0, 0.95)
     sock_in(iface, "Render as Curves",   'NodeSocketBool',  False)
-    sock_in(iface, "Profile Resolution", 'NodeSocketInt',   6, 3, 16)
+    sock_in(iface, "Profile Resolution", 'NodeSocketInt',   5, 3, 16)
     sock_in(iface, "Smooth Segments",    'NodeSocketInt',   8, 1, 12)
     sock_in(iface, "Silk Material",      'NodeSocketMaterial')
     sock_in(iface, "Synth Web",          'NodeSocketBool',  False)
@@ -112,17 +112,35 @@ def _build_group():
                      geo=reveal.outputs["Geometry"],
                      value=is_free_tip.outputs["Boolean"])
 
+    # Junction vertices (valence >= 3, e.g. Orb capture-spiral/radial crosses)
+    # get sharp VECTOR Bezier handles so hanging spirals form crisp U U U cusps
+    # instead of Catmull-Rom overshoot ripples, while degree-2 interior points
+    # keep smooth AUTO cubic Bezier curves.
+    is_junc = h.cmp('INT', 'GREATER_EQUAL', -860, 220,
+                    eov.outputs["Total"], 3, label="junction vertex")
+    st_junc = h.store('BOOLEAN', 'POINT', "swf_junc", -940, 100,
+                      geo=st_tip.outputs["Geometry"],
+                      value=is_junc.outputs["Result"])
+
     # ---- strands -----------------------------------------------------------
     m2c = h.n("GeometryNodeMeshToCurve", -860, 100)
-    h.lk(st_tip.outputs["Geometry"], m2c.inputs["Mesh"])
+    h.lk(st_junc.outputs["Geometry"], m2c.inputs["Mesh"])
 
-    # Catmull-Rom interpolation smooths through the simulated points;
-    # Smooth Segments = evaluated points per span (1 = angular/off)
     ctype = h.n("GeometryNodeCurveSplineType", -800, 100,
-                label="smooth", spline_type='CATMULL_ROM')
+                label="bezier", spline_type='BEZIER')
     h.lk(m2c.outputs["Curve"], ctype.inputs["Curve"])
-    cres = h.n("GeometryNodeSetSplineResolution", -680, 100)
-    h.lk(ctype.outputs["Curve"], cres.inputs["Geometry"])
+    h_auto = h.n("GeometryNodeCurveSetHandles", -740, 100,
+                 label="smooth interior", handle_type='AUTO',
+                 mode={'LEFT', 'RIGHT'})
+    h.lk(ctype.outputs["Curve"], h_auto.inputs["Curve"])
+    junc_attr = h.named('BOOLEAN', "swf_junc", -740, 240)
+    h_vec = h.n("GeometryNodeCurveSetHandles", -680, 100,
+                label="sharp junctions", handle_type='VECTOR',
+                mode={'LEFT', 'RIGHT'})
+    h.lk(h_auto.outputs["Curve"], h_vec.inputs["Curve"])
+    h.lk(junc_attr.outputs["Attribute"], h_vec.inputs["Selection"])
+    cres = h.n("GeometryNodeSetSplineResolution", -620, 100)
+    h.lk(h_vec.outputs["Curve"], cres.inputs["Geometry"])
     h.lk(g["Smooth Segments"], cres.inputs["Resolution"])
 
     # Gentle organic curl strictly on unpinned free open tips (swf_free_tip)
@@ -142,6 +160,31 @@ def _build_group():
     tip_curl = h.n("GeometryNodeSetPosition", -600, 100, label="tip wind curl")
     h.lk(cres.outputs["Geometry"], tip_curl.inputs["Geometry"])
     h.lk(tip_off.outputs["Vector"], tip_curl.inputs["Offset"])
+
+    # Slack-coupled longitudinal micro-kinking strictly on unloaded old cobweb
+    # drapes (swf_slack > 0 and swf_pin == False; zero on Orb Web & taut lines).
+    kink_slack = h.named('FLOAT', A_SLACK, -860, 660)
+    kink_spos = h.ma('MAXIMUM', -700, 660, kink_slack.outputs["Attribute"], 0.0)
+    kink_pin = h.named('BOOLEAN', A_PIN, -860, 780)
+    kink_npin = h.bmath('NOT', -700, 780, kink_pin.outputs["Attribute"])
+    kink_w = h.ma('MULTIPLY', -540, 700, kink_spos.outputs["Value"],
+                  kink_npin.outputs["Boolean"], label="kink weight")
+    kink_pos = h.n("GeometryNodeInputPosition", -860, 920)
+    kink_noise = h.n("ShaderNodeTexNoise", -700, 920,
+                     label="slack micro-kink")
+    h.lk(kink_pos.outputs["Position"], kink_noise.inputs["Vector"])
+    kink_noise.inputs["Scale"].default_value = 52.0
+    kink_noise.inputs["Detail"].default_value = 2.5
+    kink_noise.inputs["Roughness"].default_value = 0.55
+    kink_c0 = h.vm('SUBTRACT', -540, 920, kink_noise.outputs["Color"],
+                   (0.5, 0.5, 0.5))
+    kink_c1 = h.vscale(-400, 920, kink_c0.outputs["Vector"], 0.00095)
+    kink_off = h.vscale(-260, 820, kink_c1.outputs["Vector"],
+                        kink_w.outputs["Value"])
+    kink_disp = h.n("GeometryNodeSetPosition", -560, 100,
+                    label="slack micro-kink")
+    h.lk(tip_curl.outputs["Geometry"], kink_disp.inputs["Geometry"])
+    h.lk(kink_off.outputs["Vector"], kink_disp.inputs["Offset"])
 
     pos = h.n("GeometryNodeInputPosition", -900, -300)
     noise = h.n("ShaderNodeTexNoise", -700, -300, label="radius noise")
@@ -199,15 +242,40 @@ def _build_group():
     scaled = h.ma('MULTIPLY', 380, -300, tapered.outputs["Value"],
                   rad_sw.outputs["Output"], label="structural scale")
 
-    # dust thickening: dusty cobweb segments swell up to +135% in radius so
-    # aged attic garlands visually read as weighted lint-laden ropes
-    dust_r_attr = h.named('FLOAT', A_DUST_LOAD, 250, -640)
-    dust_r_pos = h.ma('MAXIMUM', 380, -640, dust_r_attr.outputs["Attribute"],
+    # Continuous 2-octave microscopic varicose powdery dust crust (0 extra polys):
+    # clean silk stays 1.0x hairline, while heavy dusty bellies get subtle fine
+    # powdery micro-grit swell (max ~1.42x, zero thick clay-noodle bloat).
+    dust_r_attr = h.named('FLOAT', A_DUST_LOAD, 100, -640)
+    dust_r_pos = h.ma('MAXIMUM', 240, -640, dust_r_attr.outputs["Attribute"],
                       0.0)
-    dust_r_gain = h.ma('MULTIPLY', 520, -640, dust_r_pos.outputs["Value"],
-                       1.35)
-    dust_r_mult = h.ma('ADD', 660, -640, dust_r_gain.outputs["Value"], 1.0,
-                       label="dust thickness")
+    dust_r_pow = h.ma('POWER', 380, -640, dust_r_pos.outputs["Value"], 1.35)
+    dust_n1 = h.n("ShaderNodeTexNoise", 100, -780, label="varicose macro clot")
+    h.lk(pos.outputs["Position"], dust_n1.inputs["Vector"])
+    dust_n1.inputs["Scale"].default_value = 190.0
+    dust_n1.inputs["Detail"].default_value = 3.0
+    dust_n1.inputs["Roughness"].default_value = 0.55
+    dust_n2 = h.n("ShaderNodeTexNoise", 100, -940, label="varicose micro grit")
+    h.lk(pos.outputs["Position"], dust_n2.inputs["Vector"])
+    dust_n2.inputs["Scale"].default_value = 680.0
+    dust_n2.inputs["Detail"].default_value = 4.0
+    dust_n2.inputs["Roughness"].default_value = 0.65
+    dust_n1w = h.ma('MULTIPLY', 260, -780, dust_n1.outputs["Fac"], 0.65)
+    dust_n2w = h.ma('MULTIPLY', 260, -940, dust_n2.outputs["Fac"], 0.35)
+    dust_ncomb = h.ma('ADD', 400, -840, dust_n1w.outputs["Value"],
+                      dust_n2w.outputs["Value"])
+    dust_nmap = h.n("ShaderNodeMapRange", 540, -840, label="varicose profile")
+    dust_nmap.clamp = True
+    dust_nmap.inputs["From Min"].default_value = 0.25
+    dust_nmap.inputs["From Max"].default_value = 0.78
+    dust_nmap.inputs["To Min"].default_value = 0.15
+    dust_nmap.inputs["To Max"].default_value = 1.0
+    h.lk(dust_ncomb.outputs["Value"], dust_nmap.inputs["Value"])
+    dust_r_var = h.ma('MULTIPLY', 520, -640, dust_r_pow.outputs["Value"],
+                      dust_nmap.outputs["Result"])
+    dust_r_gain = h.ma('MULTIPLY', 660, -640, dust_r_var.outputs["Value"],
+                       0.42)
+    dust_r_mult = h.ma('ADD', 780, -640, dust_r_gain.outputs["Value"], 1.0,
+                       label="varicose dust thickness")
     dusted = h.ma('MULTIPLY', 520, -300, scaled.outputs["Value"],
                   dust_r_mult.outputs["Value"])
 
@@ -241,7 +309,7 @@ def _build_group():
                     d_cam.outputs["Value"], 0.001, label="d_cam >= 1mm")
     use_rmin = h.bmath('AND', 820, -880, has_cam.outputs["Result"],
                        cam_far.outputs["Result"])
-    r_min_raw = h.ma('MULTIPLY', 820, -740, d_cam.outputs["Value"], 0.00024,
+    r_min_raw = h.ma('MULTIPLY', 820, -740, d_cam.outputs["Value"], 0.00009,
                      label="r_min raw")
     r_min_sw = h.n("GeometryNodeSwitch", 980, -780, input_type='FLOAT',
                    label="r_min")
@@ -261,8 +329,8 @@ def _build_group():
 
     # store optical coverage on the curve points, capture both physical and
     # rendered radii for downstream micro-structures, and set curve radius
-    st_cov = h.store('FLOAT', 'POINT', A_COVERAGE, -520, 100,
-                     geo=tip_curl.outputs["Geometry"],
+    st_cov = h.store('FLOAT', 'POINT', A_COVERAGE, -480, 100,
+                     geo=kink_disp.outputs["Geometry"],
                      value=cov_clamp.outputs["Result"])
 
     cap_r = h.n("GeometryNodeCaptureAttribute", -360, 100,
@@ -323,14 +391,16 @@ def _build_group():
     h.lk(render_sw.outputs["Output"], silk.inputs["Geometry"])
     h.lk(mat_sw.outputs["Output"], silk.inputs["Material"])
 
-    # ---- micro-structure 1: Plateau-Rayleigh viscid glue pearls ------------
-    # Appears strictly on Orb Web capture spirals (swf_glue_zone > 0.5).
-    # Continuous 1.6mm pearl-necklace cadence driven directly from Strand Radius
-    # (independent of taper/rad_scale) so mid-span beads never shrink away.
+    # ---- micro-structure 1: polydisperse gravity-eccentric glue pearls -----
+    # Appears strictly on Orb Web capture spirals (swf_glue_zone > 0.06 so
+    # pearls continue right up to radial junctions with zero stencil gap).
+    # Noise-clustered polydisperse pearl sizes (2.2x..8.8x Strand Radius) with
+    # tiny along-tangent jitter, size-coupled spindle-to-round aspect, gentle
+    # gravity -Z hang beneath the thread, and zero distance bloat.
     c2p_glue = h.n("GeometryNodeCurveToPoints", 900, 700, mode='LENGTH',
                    label="glue sample")
     h.lk(setrad.outputs["Curve"], c2p_glue.inputs["Curve"])
-    c2p_glue.inputs["Length"].default_value = 0.0016
+    c2p_glue.inputs["Length"].default_value = 0.0012
 
     cap_gtan = h.n("GeometryNodeCaptureAttribute", 1100, 700,
                    domain='POINT', label="glue tangent")
@@ -340,60 +410,124 @@ def _build_group():
 
     glue_attr = h.named('FLOAT', A_GLUE_ZONE, 1100, 520)
     not_glue = h.cmp('FLOAT', 'LESS_EQUAL', 1300, 520,
-                     glue_attr.outputs["Attribute"], 0.5, label="not glue")
-    glue_pts = h.n("GeometryNodeDeleteGeometry", 1300, 700, domain='POINT',
-                   label="keep glue zone")
-    h.lk(cap_gtan.outputs["Geometry"], glue_pts.inputs["Geometry"])
-    h.lk(not_glue.outputs["Result"], glue_pts.inputs["Selection"])
+                     glue_attr.outputs["Attribute"], 0.06, label="not glue")
+    glue_pts0 = h.n("GeometryNodeDeleteGeometry", 1300, 700, domain='POINT',
+                    label="keep glue zone")
+    h.lk(cap_gtan.outputs["Geometry"], glue_pts0.inputs["Geometry"])
+    h.lk(not_glue.outputs["Result"], glue_pts0.inputs["Selection"])
 
-    glue_ico = h.n("GeometryNodeMeshIcoSphere", 1300, 940, label="glue bead")
+    # Tiny along-tangent jitter (+/-0.40mm) breaks robotic metronome spacing
+    seed_gjit = h.ma('ADD', 1300, 820, g["Seed"], 13.0)
+    rv_gjit = h.n("FunctionNodeRandomValue", 1460, 820, data_type='FLOAT',
+                  label="glue tangent jitter")
+    gjmn, gjmx = minmax_sockets(rv_gjit)
+    gjmn.default_value = -0.00040
+    gjmx.default_value = 0.00040
+    h.lk(seed_gjit.outputs["Value"], rv_gjit.inputs["Seed"])
+    gjit_vec = h.vscale(1620, 820, cap_gtan.outputs["Tangent"],
+                        _rv_value(rv_gjit))
+    glue_pts_j = h.n("GeometryNodeSetPosition", 1500, 700,
+                     label="jitter glue points")
+    h.lk(glue_pts0.outputs["Geometry"], glue_pts_j.inputs["Geometry"])
+    h.lk(gjit_vec.outputs["Vector"], glue_pts_j.inputs["Offset"])
+
+    glue_ico = h.n("GeometryNodeMeshIcoSphere", 1300, 960, label="glue bead")
     glue_ico.inputs["Radius"].default_value = 1.0
-    glue_ico.inputs["Subdivisions"].default_value = 2
-    glue_smooth = h.n("GeometryNodeSetShadeSmooth", 1480, 940)
+    glue_ico.inputs["Subdivisions"].default_value = 1
+    glue_smooth = h.n("GeometryNodeSetShadeSmooth", 1480, 960)
     h.lk(glue_ico.outputs["Mesh"], glue_smooth.inputs["Geometry"])
     glue_smooth.inputs["Shade Smooth"].default_value = True
 
-    glue_rot = h.n("FunctionNodeAlignRotationToVector", 1500, 520,
+    glue_rot = h.n("FunctionNodeAlignRotationToVector", 1720, 520,
                    axis='Z', label="align tangent")
     h.lk(cap_gtan.outputs["Tangent"], glue_rot.inputs["Vector"])
 
-    # Primary (even: 2.5x Strand Radius) / satellite (odd: 1.15x Strand Radius)
-    # alternation modulated by subtle organic jitter (0.88..1.12)
-    g_idx = h.n("GeometryNodeInputIndex", 1140, 220)
-    g_mod = h.ma('MODULO', 1300, 220, g_idx.outputs["Index"], 2.0,
-                 label="primary/satellite")
-    g_alt = h.n("ShaderNodeMapRange", 1480, 220, label="pearl radius mult")
-    g_alt.clamp = True
-    g_alt.inputs["From Min"].default_value = 0.0
-    g_alt.inputs["From Max"].default_value = 1.0
-    g_alt.inputs["To Min"].default_value = 2.5
-    g_alt.inputs["To Max"].default_value = 1.15
-    h.lk(g_mod.outputs["Value"], g_alt.inputs["Value"])
+    # Noise-clustered polydisperse size field: ~10% lush primary crystal drops
+    # flanked by dense runs of fine satellite pearls (2.2x..8.8x Strand Radius)
+    g_pos = h.n("GeometryNodeInputPosition", 940, 220)
+    g_cl_n = h.n("ShaderNodeTexNoise", 1100, 220, label="glue cluster noise")
+    h.lk(g_pos.outputs["Position"], g_cl_n.inputs["Vector"])
+    g_cl_n.inputs["Scale"].default_value = 38.0
+    g_cl_n.inputs["Detail"].default_value = 3.0
+    g_cl_map = h.n("ShaderNodeMapRange", 1260, 220, label="cluster norm")
+    g_cl_map.clamp = True
+    g_cl_map.inputs["From Min"].default_value = 0.25
+    g_cl_map.inputs["From Max"].default_value = 0.75
+    g_cl_map.inputs["To Min"].default_value = 0.0
+    g_cl_map.inputs["To Max"].default_value = 1.0
+    h.lk(g_cl_n.outputs["Fac"], g_cl_map.inputs["Value"])
 
-    seed_g = h.ma('ADD', 1300, 360, g["Seed"], 11.0)
-    rv_g = h.n("FunctionNodeRandomValue", 1480, 360, data_type='FLOAT',
-               label="glue var")
+    seed_g = h.ma('ADD', 1100, 360, g["Seed"], 11.0)
+    rv_g = h.n("FunctionNodeRandomValue", 1260, 360, data_type='FLOAT',
+               label="glue rand")
     gmn, gmx = minmax_sockets(rv_g)
-    gmn.default_value = 0.88
-    gmx.default_value = 1.12
+    gmn.default_value = 0.0
+    gmx.default_value = 1.0
     h.lk(seed_g.outputs["Value"], rv_g.inputs["Seed"])
-    g_mult = h.ma('MULTIPLY', 1660, 290, g_alt.outputs["Result"],
-                  _rv_value(rv_g), label="bead size factor")
 
-    g_r = h.ma('MULTIPLY', 1960, 440, g["Strand Radius"],
-               g_mult.outputs["Value"], label="pearl radius")
-    g_rz = h.ma('MULTIPLY', 2140, 440, g_r.outputs["Value"], 1.36)
-    g_scale = h.n("ShaderNodeCombineXYZ", 2320, 440, label="glue scale")
+    g_cw = h.ma('MULTIPLY', 1420, 220, g_cl_map.outputs["Result"], 0.30)
+    g_rw = h.ma('MULTIPLY', 1420, 360, _rv_value(rv_g), 0.70)
+    g_blend = h.ma('ADD', 1560, 290, g_cw.outputs["Value"],
+                   g_rw.outputs["Value"])
+    g_norm = h.n("ShaderNodeMapRange", 1700, 290, label="polydisperse norm")
+    g_norm.clamp = True
+    g_norm.inputs["From Min"].default_value = 0.14
+    g_norm.inputs["From Max"].default_value = 0.90
+    g_norm.inputs["To Min"].default_value = 0.0
+    g_norm.inputs["To Max"].default_value = 1.0
+    h.lk(g_blend.outputs["Value"], g_norm.inputs["Value"])
+    g_pow = h.ma('POWER', 1840, 290, g_norm.outputs["Result"], 3.0,
+                 label="pearl coalescence curve")
+
+    g_mult_map = h.n("ShaderNodeMapRange", 1980, 290, label="pearl radius mult")
+    g_mult_map.clamp = True
+    g_mult_map.inputs["From Min"].default_value = 0.0
+    g_mult_map.inputs["From Max"].default_value = 1.0
+    g_mult_map.inputs["To Min"].default_value = 2.2
+    g_mult_map.inputs["To Max"].default_value = 8.8
+    h.lk(g_pow.outputs["Value"], g_mult_map.inputs["Value"])
+
+    g_r = h.ma('MULTIPLY', 2180, 360, g["Strand Radius"],
+               g_mult_map.outputs["Result"], label="pearl radius")
+
+    # Small beads: spindle meniscus 1.45x; jumbo drops: rounder 1.12x
+    g_asp = h.n("ShaderNodeMapRange", 2120, 500, label="meniscus aspect")
+    g_asp.clamp = True
+    g_asp.inputs["From Min"].default_value = 0.0
+    g_asp.inputs["From Max"].default_value = 1.0
+    g_asp.inputs["To Min"].default_value = 1.45
+    g_asp.inputs["To Max"].default_value = 1.12
+    h.lk(g_pow.outputs["Value"], g_asp.inputs["Value"])
+    g_rz = h.ma('MULTIPLY', 2420, 440, g_r.outputs["Value"],
+                g_asp.outputs["Result"])
+    g_scale = h.n("ShaderNodeCombineXYZ", 2560, 440, label="glue scale")
     h.lk(g_r.outputs["Value"], g_scale.inputs["X"])
     h.lk(g_r.outputs["Value"], g_scale.inputs["Y"])
     h.lk(g_rz.outputs["Value"], g_scale.inputs["Z"])
+
+    # Capture scale & gravity -Z hang (-0.22 * g_r) before offsetting points
+    g_drop_z = h.ma('MULTIPLY', 2420, 260, g_r.outputs["Value"], -0.22)
+    cap_gdat = h.n("GeometryNodeCaptureAttribute", 1840, 700,
+                   domain='POINT', label="capture glue data")
+    cap_gdat.capture_items.new('VECTOR', name="Scale")
+    cap_gdat.capture_items.new('FLOAT', name="DropZ")
+    h.lk(glue_pts_j.outputs["Geometry"], cap_gdat.inputs["Geometry"])
+    h.lk(g_scale.outputs["Vector"], cap_gdat.inputs["Scale"])
+    h.lk(g_drop_z.outputs["Value"], cap_gdat.inputs["DropZ"])
+
+    g_drop_vec = h.n("ShaderNodeCombineXYZ", 2040, 820, label="gravity hang")
+    h.lk(cap_gdat.outputs["DropZ"], g_drop_vec.inputs["Z"])
+    glue_pts = h.n("GeometryNodeSetPosition", 2240, 700,
+                   label="eccentric gravity hang")
+    h.lk(cap_gdat.outputs["Geometry"], glue_pts.inputs["Geometry"])
+    h.lk(g_drop_vec.outputs["Vector"], glue_pts.inputs["Offset"])
 
     glue_iop = h.n("GeometryNodeInstanceOnPoints", 2540, 700,
                    label="instance glue")
     h.lk(glue_pts.outputs["Geometry"], glue_iop.inputs["Points"])
     h.lk(glue_smooth.outputs["Geometry"], glue_iop.inputs["Instance"])
     h.lk(glue_rot.outputs["Rotation"], glue_iop.inputs["Rotation"])
-    h.lk(g_scale.outputs["Vector"], glue_iop.inputs["Scale"])
+    h.lk(cap_gdat.outputs["Scale"], glue_iop.inputs["Scale"])
 
     glue_real = h.n("GeometryNodeRealizeInstances", 2720, 700)
     h.lk(glue_iop.outputs["Instances"], glue_real.inputs["Geometry"])
@@ -406,236 +540,330 @@ def _build_group():
     h.lk(g["Glue Beads"], glue_switch.inputs["Switch"])
     h.lk(glue_mat.outputs["Geometry"], glue_switch.inputs["True"])
 
-    # ---- micro-structure 2: tangled fibrous attic lint tufts ---------------
-    # Amorphous curled cotton micro-fiber nests + jagged dust flakes, gated by
-    # low-frequency 3D spatial noise patches and position-jittered so tufts
-    # clump organically at sags/junctions with zero rosary-bead cadence.
-    c2p_dust = h.n("GeometryNodeCurveToPoints", 900, 1500, mode='LENGTH',
-                   label="dust sample")
+    # ---- micro-structure 2: tangent-draped cotton floss & micro-detritus ---
+    # Non-periodic scatter across 4 asymmetric tangent-hugging Bezier cotton
+    # floss variants (zero radial asterisk stars, zero pyramid cones, zero
+    # spiral knots), world-space noise-warped + gently gravity-drooped in -Z.
+    c2p_dust = h.n("GeometryNodeCurveToPoints", 900, 1460, mode='LENGTH',
+                   label="micro-lint sample")
     h.lk(setrad.outputs["Curve"], c2p_dust.inputs["Curve"])
-    c2p_dust.inputs["Length"].default_value = 0.0055
+    c2p_dust.inputs["Length"].default_value = 0.0074
 
-    cap_dtan = h.n("GeometryNodeCaptureAttribute", 1100, 1500,
+    cap_dtan = h.n("GeometryNodeCaptureAttribute", 1100, 1460,
                    domain='POINT', label="dust tangent")
     cap_dtan.capture_items.new('VECTOR', name="Tangent")
     h.lk(c2p_dust.outputs["Points"], cap_dtan.inputs["Geometry"])
     h.lk(c2p_dust.outputs["Tangent"], cap_dtan.inputs["Tangent"])
 
-    dust_f = h.named('FLOAT', A_DUST_LOAD, 1100, 1280)
-    d_pos = h.ma('MAXIMUM', 1240, 1340, dust_f.outputs["Attribute"], 0.0)
-    dust_low = h.cmp('FLOAT', 'LESS_THAN', 1400, 1360,
-                     d_pos.outputs["Value"], 0.25, label="clean silk")
+    dust_f = h.named('FLOAT', A_DUST_LOAD, 1100, 1260)
+    d_pos = h.ma('MAXIMUM', 1240, 1280, dust_f.outputs["Attribute"], 0.0)
+    dust_low = h.cmp('FLOAT', 'LESS_THAN', 1420, 1340,
+                     d_pos.outputs["Value"], 0.25, label="clean silk dust")
 
-    # 3D spatial patch noise breaks uniform cadence into organic lint clumps
-    d_wpos = h.n("GeometryNodeInputPosition", 900, 1140)
-    d_patch_n = h.n("ShaderNodeTexNoise", 1060, 1140, label="lint patch noise")
+    # 3D spatial patch noise creates natural organic dust density variation
+    d_wpos = h.n("GeometryNodeInputPosition", 900, 1120)
+    d_patch_n = h.n("ShaderNodeTexNoise", 1060, 1120, label="dust patch noise")
     h.lk(d_wpos.outputs["Position"], d_patch_n.inputs["Vector"])
-    d_patch_n.inputs["Scale"].default_value = 5.5
+    d_patch_n.inputs["Scale"].default_value = 4.5
     d_patch_n.inputs["Detail"].default_value = 3.0
-    d_patch_map = h.n("ShaderNodeMapRange", 1220, 1140, label="patch gate")
+    d_patch_map = h.n("ShaderNodeMapRange", 1220, 1120, label="patch gate")
     d_patch_map.clamp = True
-    d_patch_map.inputs["From Min"].default_value = 0.30
-    d_patch_map.inputs["From Max"].default_value = 0.65
+    d_patch_map.inputs["From Min"].default_value = 0.16
+    d_patch_map.inputs["From Max"].default_value = 0.64
     d_patch_map.inputs["To Min"].default_value = 0.0
     d_patch_map.inputs["To Max"].default_value = 1.0
     h.lk(d_patch_n.outputs["Fac"], d_patch_map.inputs["Value"])
 
-    dust_ppow = h.ma('POWER', 1280, 1240, d_pos.outputs["Value"], 1.5)
-    dust_prob = h.ma('MULTIPLY', 1420, 1240, dust_ppow.outputs["Value"],
-                     d_patch_map.outputs["Result"], label="clump probability")
+    d_sub0 = h.ma('SUBTRACT', 1360, 1220, d_pos.outputs["Value"], 0.18)
+    d_sub = h.ma('MAXIMUM', 1500, 1220, d_sub0.outputs["Value"], 0.0)
+    d_ppow = h.ma('POWER', 1640, 1220, d_sub.outputs["Value"], 1.15)
+    d_prob0 = h.ma('MULTIPLY', 1780, 1220, d_ppow.outputs["Value"], 0.72)
+    dust_prob = h.ma('MULTIPLY', 1920, 1180, d_prob0.outputs["Value"],
+                     d_patch_map.outputs["Result"], label="dust probability")
 
-    seed_dsel = h.ma('ADD', 1240, 1020, g["Seed"], 17.0)
-    rv_dsel = h.n("FunctionNodeRandomValue", 1400, 1020, data_type='FLOAT',
+    seed_dsel = h.ma('ADD', 1640, 1060, g["Seed"], 17.0)
+    rv_dsel = h.n("FunctionNodeRandomValue", 1800, 1060, data_type='FLOAT',
                   label="dust keep")
     dsmn, dsmx = minmax_sockets(rv_dsel)
     dsmn.default_value = 0.0
     dsmx.default_value = 1.0
     h.lk(seed_dsel.outputs["Value"], rv_dsel.inputs["Seed"])
-    dust_thin = h.cmp('FLOAT', 'GREATER_THAN', 1560, 1200,
+    dust_thin = h.cmp('FLOAT', 'GREATER_THAN', 2060, 1180,
                       _rv_value(rv_dsel), dust_prob.outputs["Value"])
-    dust_del_sel = h.bmath('OR', 1700, 1280, dust_low.outputs["Result"],
+    dust_del_sel = h.bmath('OR', 2200, 1280, dust_low.outputs["Result"],
                            dust_thin.outputs["Result"])
 
-    dust_pts0 = h.n("GeometryNodeDeleteGeometry", 1700, 1500, domain='POINT',
-                    label="keep dust patches")
+    dust_pts0 = h.n("GeometryNodeDeleteGeometry", 2200, 1460, domain='POINT',
+                    label="keep dust points")
     h.lk(cap_dtan.outputs["Geometry"], dust_pts0.inputs["Geometry"])
     h.lk(dust_del_sel.outputs["Boolean"], dust_pts0.inputs["Selection"])
 
-    # Jitter kept dust points strictly ALONG the strand tangent so spacing is
-    # irregular while every tuft stays physically anchored to the silk strand
-    seed_djit = h.ma('ADD', 1700, 1660, g["Seed"], 41.0)
-    rv_djit = h.n("FunctionNodeRandomValue", 1860, 1660,
-                  data_type='FLOAT', label="dust tangent jitter")
+    # Super-half-step tangent jitter (+/-6.6mm vs 7.4mm step) destroys all
+    # periodicity while keeping 100% physical contact with the silk strand
+    seed_djit = h.ma('ADD', 2200, 1600, g["Seed"], 41.0)
+    rv_djit = h.n("FunctionNodeRandomValue", 2360, 1600, data_type='FLOAT',
+                  label="dust tangent jitter")
     djmn, djmx = minmax_sockets(rv_djit)
-    djmn.default_value = -0.0024
-    djmx.default_value = 0.0024
+    djmn.default_value = -0.0066
+    djmx.default_value = 0.0066
     h.lk(seed_djit.outputs["Value"], rv_djit.inputs["Seed"])
-    djit_vec = h.vscale(1900, 1660, cap_dtan.outputs["Tangent"],
+    djit_vec = h.vscale(2500, 1600, cap_dtan.outputs["Tangent"],
                         _rv_value(rv_djit))
-    dust_pts = h.n("GeometryNodeSetPosition", 1900, 1500,
+    dust_pts = h.n("GeometryNodeSetPosition", 2560, 1460,
                    label="jitter dust points")
     h.lk(dust_pts0.outputs["Geometry"], dust_pts.inputs["Geometry"])
     h.lk(djit_vec.outputs["Vector"], dust_pts.inputs["Offset"])
 
-    # Tangled micro-fiber lint cluster: 6 angled curves resampled to 10 points,
-    # curled strongly in 3D via rough noise, Catmull-Rom smoothed and swept
-    # with an ultra-fine 4-sided 0.055-radius profile
-    fiber_join = h.n("GeometryNodeJoinGeometry", 1120, 1980,
-                     label="join 6 lint fibers")
-    fiber_endpoints = (
-        ((-1.10, -0.30, -0.50), (1.10,  0.40,  0.60)),
-        (( 0.50, -1.00,  0.40), (-0.60, 1.10, -0.50)),
-        ((-0.40,  0.50, -1.20), (0.50, -0.40,  1.20)),
-        ((-0.90,  0.70,  0.30), (0.80, -0.60, -0.70)),
-        (( 0.70,  0.60, -0.80), (-0.80, -0.70, 0.90)),
-        ((-0.30, -0.90,  0.80), (0.40,  0.90, -0.70)),
-    )
-    for fi, (p0, p1) in enumerate(fiber_endpoints):
-        fln = h.n("GeometryNodeCurvePrimitiveLine", 880, 1780 + fi * 90,
-                  label="lint fiber %d" % (fi + 1))
-        fln.inputs["Start"].default_value = p0
-        fln.inputs["End"].default_value = p1
-        h.lk(fln.outputs["Curve"], fiber_join.inputs["Geometry"])
+    def _build_fiber_tuft(curves_spec, radius, y_base, offset, label_prefix):
+        """Join tightly curled QuadraticBezier cotton-wool hairs, sweep 3-sided
+        whisper-thin tubes, smooth shade, shift asymmetrically, tag swf_grit=0."""
+        cjoin = h.n("GeometryNodeJoinGeometry", 1120, y_base,
+                    label=f"join {label_prefix}")
+        for idx, (st_pt, mid_pt, end_pt) in enumerate(curves_spec):
+            bz = h.n("GeometryNodeCurveQuadraticBezier", 880,
+                     y_base + idx * 120, label=f"{label_prefix} arc {idx}")
+            bz.inputs["Resolution"].default_value = 6
+            bz.inputs["Start"].default_value = st_pt
+            bz.inputs["Middle"].default_value = mid_pt
+            bz.inputs["End"].default_value = end_pt
+            h.lk(bz.outputs["Curve"], cjoin.inputs["Geometry"])
+        prof = h.n("GeometryNodeCurvePrimitiveCircle", 1120, y_base + 140)
+        prof.inputs["Resolution"].default_value = 3
+        prof.inputs["Radius"].default_value = radius
+        fc2m = h.n("GeometryNodeCurveToMesh", 1300, y_base)
+        h.lk(cjoin.outputs["Geometry"], fc2m.inputs["Curve"])
+        h.lk(prof.outputs["Curve"], fc2m.inputs["Profile Curve"])
+        if "Scale" in fc2m.inputs:
+            fc2m.inputs["Scale"].default_value = 1.0
+        geo_out = fc2m.outputs["Mesh"]
+        if offset is not None:
+            tf = h.n("GeometryNodeTransform", 1480, y_base,
+                     label=f"shift {label_prefix}")
+            h.lk(geo_out, tf.inputs["Geometry"])
+            tf.inputs["Translation"].default_value = offset
+            geo_out = tf.outputs["Geometry"]
+        sm = h.n("GeometryNodeSetShadeSmooth", 1660, y_base)
+        h.lk(geo_out, sm.inputs["Geometry"])
+        sm.inputs["Shade Smooth"].default_value = True
+        return h.store('FLOAT', 'POINT', "swf_grit", 1840, y_base,
+                       geo=sm.outputs["Geometry"], value=0.0)
 
-    f_resamp = h.n("GeometryNodeResampleCurve", 1280, 1980,
-                   label="resample fibers")
-    h.lk(fiber_join.outputs["Geometry"], f_resamp.inputs["Curve"])
-    f_resamp.inputs["Count"].default_value = 10
+    # Shared smooth noise-displaced micro-grain base for tiny frosted powder
+    # motes (swf_grit = 0.0 inside v1 & v2) and dark matte wafers (v3).
+    v0_pos = h.n("GeometryNodeInputPosition", 880, 3840)
+    v3_ico = h.n("GeometryNodeMeshIcoSphere", 880, 3680,
+                 label="v3 micro-flake")
+    v3_ico.inputs["Radius"].default_value = 1.0
+    v3_ico.inputs["Subdivisions"].default_value = 0
+    v3_n = h.n("ShaderNodeTexNoise", 1060, 3840, label="v3 wafer noise")
+    h.lk(v0_pos.outputs["Position"], v3_n.inputs["Vector"])
+    v3_n.inputs["Scale"].default_value = 3.2
+    v3_n.inputs["Detail"].default_value = 5.0
+    v3_n.inputs["Roughness"].default_value = 0.85
+    v3_o0 = h.vm('SUBTRACT', 1220, 3840, v3_n.outputs["Color"], (0.5, 0.5, 0.5))
+    v3_off = h.vscale(1380, 3840, v3_o0.outputs["Vector"], 0.85)
+    v3_disp = h.n("GeometryNodeSetPosition", 1360, 3680)
+    h.lk(v3_ico.outputs["Mesh"], v3_disp.inputs["Geometry"])
+    h.lk(v3_off.outputs["Vector"], v3_disp.inputs["Offset"])
+    v3_sm = h.n("GeometryNodeSetShadeSmooth", 1520, 3680)
+    h.lk(v3_disp.outputs["Geometry"], v3_sm.inputs["Geometry"])
+    v3_sm.inputs["Shade Smooth"].default_value = True
 
-    f_pos = h.n("GeometryNodeInputPosition", 1120, 2240)
-    f_noise = h.n("ShaderNodeTexNoise", 1280, 2240, label="curl noise")
-    h.lk(f_pos.outputs["Position"], f_noise.inputs["Vector"])
-    f_noise.inputs["Scale"].default_value = 2.2
-    f_noise.inputs["Detail"].default_value = 5.0
-    f_noise.inputs["Roughness"].default_value = 0.80
-    f_off0 = h.vm('SUBTRACT', 1440, 2240, f_noise.outputs["Color"],
-                  (0.5, 0.5, 0.5))
-    f_off = h.vscale(1600, 2240, f_off0.outputs["Vector"], 1.4)
+    def _build_powder_motes(specs, y_base, label_prefix):
+        """Cluster 3 tiny irregular matte powder motes (swf_grit = 0.0) at core."""
+        mjoin = h.n("GeometryNodeJoinGeometry", 1840, y_base,
+                    label=f"join {label_prefix}")
+        for idx, (loc, rot, scl) in enumerate(specs):
+            mtf = h.n("GeometryNodeTransform", 1680, y_base + idx * 90,
+                      label=f"{label_prefix} {idx}")
+            h.lk(v3_sm.outputs["Geometry"], mtf.inputs["Geometry"])
+            mtf.inputs["Translation"].default_value = loc
+            mtf.inputs["Rotation"].default_value = rot
+            mtf.inputs["Scale"].default_value = scl
+            h.lk(mtf.outputs["Geometry"], mjoin.inputs["Geometry"])
+        return h.store('FLOAT', 'POINT', "swf_grit", 1980, y_base,
+                       geo=mjoin.outputs["Geometry"], value=0.0)
 
-    f_disp = h.n("GeometryNodeSetPosition", 1460, 1980, label="curl fibers")
-    h.lk(f_resamp.outputs["Curve"], f_disp.inputs["Geometry"])
-    h.lk(f_off.outputs["Vector"], f_disp.inputs["Offset"])
+    # -- Variant 0: compact 2-hair curled cotton-wool C/J-loop wisp --
+    v0_g = _build_fiber_tuft([
+        ((-0.08, -0.06, -0.52), (0.68, 0.42, -0.04), (-0.06, -0.10, 0.48)),
+        ((0.06, -0.08, -0.38), (-0.58, 0.52, 0.14), (0.08, 0.05, 0.44)),
+    ], 0.0036, 1920, (0.05, 0.04, 0.0), "v0 wisp")
+    v0_inst = h.n("GeometryNodeGeometryToInstance", 2220, 1920, label="v0")
+    h.lk(v0_g.outputs["Geometry"], v0_inst.inputs["Geometry"])
 
-    f_ctype = h.n("GeometryNodeCurveSplineType", 1620, 1980,
-                  spline_type='CATMULL_ROM', label="smooth curl")
-    h.lk(f_disp.outputs["Geometry"], f_ctype.inputs["Curve"])
-    f_cres = h.n("GeometryNodeSetSplineResolution", 1780, 1980)
-    h.lk(f_ctype.outputs["Curve"], f_cres.inputs["Geometry"])
-    f_cres.inputs["Resolution"].default_value = 2
+    # -- Variant 1: 3-hair curled S/C cotton-wool tuft + 3 frosted motes --
+    v1_fib = _build_fiber_tuft([
+        ((-0.09, -0.07, -0.56), (0.76, 0.46, -0.12), (-0.05, -0.08, 0.54)),
+        ((0.08, -0.09, -0.46), (-0.64, 0.56, 0.08), (0.09, 0.06, 0.48)),
+        ((-0.05, 0.08, -0.34), (0.58, -0.62, 0.18), (-0.04, -0.06, 0.42)),
+    ], 0.0038, 2240, (0.06, -0.04, 0.02), "v1 cotton")
+    v1_motes = _build_powder_motes([
+        ((0.04, -0.03, 0.06), (0.30, 0.50, 0.20), (0.09, 0.08, 0.07)),
+        ((-0.05, 0.04, -0.08), (1.10, -0.40, 0.80), (0.11, 0.09, 0.08)),
+        ((0.03, 0.05, 0.18), (-0.60, 0.90, 0.40), (0.08, 0.07, 0.07)),
+    ], 2460, "v1 mote")
+    v1_all = h.n("GeometryNodeJoinGeometry", 2080, 2240,
+                 label="v1 cotton + motes")
+    h.lk(v1_fib.outputs["Geometry"], v1_all.inputs["Geometry"])
+    h.lk(v1_motes.outputs["Geometry"], v1_all.inputs["Geometry"])
+    v1_inst = h.n("GeometryNodeGeometryToInstance", 2220, 2240, label="v1")
+    h.lk(v1_all.outputs["Geometry"], v1_inst.inputs["Geometry"])
 
-    f_prof = h.n("GeometryNodeCurvePrimitiveCircle", 1780, 2140,
-                 label="fiber profile")
-    f_prof.inputs["Resolution"].default_value = 4
-    f_prof.inputs["Radius"].default_value = 0.055
+    # -- Variant 2: 4-hair tangled cotton-wool clot + 3 frosted motes --
+    v2_fib = _build_fiber_tuft([
+        ((-0.10, -0.08, -0.58), (0.82, 0.50, -0.14), (-0.07, -0.06, 0.55)),
+        ((0.09, -0.10, -0.48), (-0.72, 0.60, 0.06), (0.10, 0.07, 0.50)),
+        ((-0.07, 0.09, -0.42), (0.64, -0.68, 0.16), (-0.08, 0.05, 0.46)),
+        ((0.05, 0.04, -0.36), (-0.56, -0.74, -0.02), (0.04, 0.06, 0.38)),
+    ], 0.0042, 2680, (0.07, 0.05, -0.02), "v2 clot")
+    v2_motes = _build_powder_motes([
+        ((-0.04, -0.05, 0.10), (0.80, 0.20, -0.50), (0.10, 0.09, 0.08)),
+        ((0.06, 0.03, -0.14), (-0.40, 1.20, 0.70), (0.11, 0.10, 0.08)),
+        ((-0.03, 0.06, -0.02), (0.50, -0.80, 1.30), (0.08, 0.07, 0.07)),
+    ], 3000, "v2 mote")
+    v2_all = h.n("GeometryNodeJoinGeometry", 2080, 2680,
+                 label="v2 clot + motes")
+    h.lk(v2_fib.outputs["Geometry"], v2_all.inputs["Geometry"])
+    h.lk(v2_motes.outputs["Geometry"], v2_all.inputs["Geometry"])
+    v2_inst = h.n("GeometryNodeGeometryToInstance", 2220, 2680, label="v2")
+    h.lk(v2_all.outputs["Geometry"], v2_inst.inputs["Geometry"])
 
-    f_c2m = h.n("GeometryNodeCurveToMesh", 1940, 1980, label="sweep fibers")
-    h.lk(f_cres.outputs["Geometry"], f_c2m.inputs["Curve"])
-    h.lk(f_prof.outputs["Curve"], f_c2m.inputs["Profile Curve"])
-    if "Scale" in f_c2m.inputs:
-        f_c2m.inputs["Scale"].default_value = 1.0
+    # -- Variant 3: 2-hair curled cotton wisp + 2 dark matte micro-wafers --
+    v3_fib = _build_fiber_tuft([
+        ((-0.09, -0.07, -0.54), (0.72, 0.44, -0.06), (-0.06, -0.08, 0.52)),
+        ((0.08, -0.09, -0.42), (-0.62, 0.54, 0.14), (0.08, 0.05, 0.46)),
+    ], 0.0038, 3260, (0.06, 0.04, -0.02), "v3 wisp")
 
-    f_smooth = h.n("GeometryNodeSetShadeSmooth", 2100, 1980)
-    h.lk(f_c2m.outputs["Mesh"], f_smooth.inputs["Geometry"])
-    f_smooth.inputs["Shade Smooth"].default_value = True
+    v3_w1 = h.n("GeometryNodeTransform", 1680, 3620, label="wafer A")
+    h.lk(v3_sm.outputs["Geometry"], v3_w1.inputs["Geometry"])
+    v3_w1.inputs["Translation"].default_value = (0.05, -0.04, 0.09)
+    v3_w1.inputs["Rotation"].default_value = (0.35, 0.25, 0.40)
+    v3_w1.inputs["Scale"].default_value = (0.24, 0.14, 0.03)
+    v3_w2 = h.n("GeometryNodeTransform", 1680, 3780, label="wafer B")
+    h.lk(v3_sm.outputs["Geometry"], v3_w2.inputs["Geometry"])
+    v3_w2.inputs["Translation"].default_value = (-0.05, 0.04, -0.11)
+    v3_w2.inputs["Rotation"].default_value = (0.70, -0.50, 1.10)
+    v3_w2.inputs["Scale"].default_value = (0.18, 0.13, 0.03)
+    v3_wjoin = h.n("GeometryNodeJoinGeometry", 1840, 3680, label="2 wafers")
+    h.lk(v3_w1.outputs["Geometry"], v3_wjoin.inputs["Geometry"])
+    h.lk(v3_w2.outputs["Geometry"], v3_wjoin.inputs["Geometry"])
+    v3_wg = h.store('FLOAT', 'POINT', "swf_grit", 1980, 3680,
+                    geo=v3_wjoin.outputs["Geometry"], value=1.0)
 
-    # 2 tiny heavily-jagged, flattened flaky dust chips nested off-center
-    chip_ico = h.n("GeometryNodeMeshIcoSphere", 1280, 2460, label="dust flake")
-    chip_ico.inputs["Radius"].default_value = 1.0
-    chip_ico.inputs["Subdivisions"].default_value = 1
-    chip_ppos = h.n("GeometryNodeInputPosition", 1280, 2600)
-    chip_noise = h.n("ShaderNodeTexNoise", 1440, 2600, label="flake noise")
-    h.lk(chip_ppos.outputs["Position"], chip_noise.inputs["Vector"])
-    chip_noise.inputs["Scale"].default_value = 3.2
-    chip_noise.inputs["Detail"].default_value = 5.0
-    chip_noise.inputs["Roughness"].default_value = 0.85
-    chip_off0 = h.vm('SUBTRACT', 1600, 2600, chip_noise.outputs["Color"],
-                     (0.5, 0.5, 0.5))
-    chip_off = h.vscale(1760, 2600, chip_off0.outputs["Vector"], 0.95)
-    chip_disp = h.n("GeometryNodeSetPosition", 1600, 2460,
-                    label="jagged flake")
-    h.lk(chip_ico.outputs["Mesh"], chip_disp.inputs["Geometry"])
-    h.lk(chip_off.outputs["Vector"], chip_disp.inputs["Offset"])
+    v3_all = h.n("GeometryNodeJoinGeometry", 2060, 3440,
+                 label="v3 hairs + wafers")
+    h.lk(v3_fib.outputs["Geometry"], v3_all.inputs["Geometry"])
+    h.lk(v3_wg.outputs["Geometry"], v3_all.inputs["Geometry"])
+    v3_inst = h.n("GeometryNodeGeometryToInstance", 2220, 3440, label="v3")
+    h.lk(v3_all.outputs["Geometry"], v3_inst.inputs["Geometry"])
 
-    chip1 = h.n("GeometryNodeTransform", 1800, 2420, label="flake A")
-    h.lk(chip_disp.outputs["Geometry"], chip1.inputs["Geometry"])
-    chip1.inputs["Translation"].default_value = (0.28, -0.18, 0.22)
-    chip1.inputs["Rotation"].default_value = (0.70, -0.50, 1.10)
-    chip1.inputs["Scale"].default_value = (0.55, 0.35, 0.18)
+    dust_variants = h.n("GeometryNodeJoinGeometry", 2480, 2400,
+                        label="4 tangent cotton floss variants")
+    h.lk(v0_inst.outputs["Instances"], dust_variants.inputs["Geometry"])
+    h.lk(v1_inst.outputs["Instances"], dust_variants.inputs["Geometry"])
+    h.lk(v2_inst.outputs["Instances"], dust_variants.inputs["Geometry"])
+    h.lk(v3_inst.outputs["Instances"], dust_variants.inputs["Geometry"])
 
-    chip2 = h.n("GeometryNodeTransform", 1800, 2560, label="flake B")
-    h.lk(chip_disp.outputs["Geometry"], chip2.inputs["Geometry"])
-    chip2.inputs["Translation"].default_value = (-0.25, 0.22, -0.26)
-    chip2.inputs["Rotation"].default_value = (-0.90, 0.80, -0.40)
-    chip2.inputs["Scale"].default_value = (0.55, 0.35, 0.18)
+    # Random variant index 0..3, tight tangent-draped rotation (+/-11 deg X/Y,
+    # full 0..2pi Z roll around strand axis), natural macro scale
+    seed_vidx = h.ma('ADD', 2440, 1860, g["Seed"], 61.0)
+    rv_vidx = h.n("FunctionNodeRandomValue", 2600, 1860, data_type='INT',
+                  label="pick variant 0..3")
+    vimn, vimx = minmax_sockets(rv_vidx)
+    vimn.default_value = 0
+    vimx.default_value = 3
+    h.lk(seed_vidx.outputs["Value"], rv_vidx.inputs["Seed"])
 
-    tuft_join = h.n("GeometryNodeJoinGeometry", 2260, 2120,
-                    label="join fibers + flakes")
-    h.lk(f_smooth.outputs["Geometry"], tuft_join.inputs["Geometry"])
-    h.lk(chip1.outputs["Geometry"], tuft_join.inputs["Geometry"])
-    h.lk(chip2.outputs["Geometry"], tuft_join.inputs["Geometry"])
-
-    # Small off-center snag (<= 0.25x tuft radius) so core always wraps silk
-    dust_tuft = h.n("GeometryNodeTransform", 2420, 2120,
-                    label="off-center snag")
-    h.lk(tuft_join.outputs["Geometry"], dust_tuft.inputs["Geometry"])
-    dust_tuft.inputs["Translation"].default_value = (0.14, 0.08, -0.14)
-
-    # tangent-aligned base with generous 3D local jitter/roll
-    dust_align = h.n("FunctionNodeAlignRotationToVector", 2060, 1340,
+    dust_align = h.n("FunctionNodeAlignRotationToVector", 2560, 1280,
                      axis='Z', label="dust tangent align")
     h.lk(cap_dtan.outputs["Tangent"], dust_align.inputs["Vector"])
-    seed_drot = h.ma('ADD', 1860, 1140, g["Seed"], 23.0)
-    rv_drot = h.n("FunctionNodeRandomValue", 2040, 1140,
+    seed_drot = h.ma('ADD', 2380, 1120, g["Seed"], 23.0)
+    rv_drot = h.n("FunctionNodeRandomValue", 2560, 1120,
                   data_type='FLOAT_VECTOR', label="dust rand rot")
     drmn, drmx = minmax_sockets(rv_drot)
-    drmn.default_value = (-0.95, -0.95, 0.0)
-    drmx.default_value = (0.95, 0.95, 6.283185)
+    drmn.default_value = (-0.30, -0.30, 0.0)
+    drmx.default_value = (0.30, 0.30, 6.283185)
     h.lk(seed_drot.outputs["Value"], rv_drot.inputs["Seed"])
-    dust_e2r = h.n("FunctionNodeEulerToRotation", 2220, 1140)
+    dust_e2r = h.n("FunctionNodeEulerToRotation", 2740, 1120)
     h.lk(_rv_value(rv_drot), dust_e2r.inputs["Euler"])
-    dust_rot = h.n("FunctionNodeRotateRotation", 2380, 1260,
+    dust_rot = h.n("FunctionNodeRotateRotation", 2900, 1220,
                    rotation_space='LOCAL', label="dust rot")
     h.lk(dust_align.outputs["Rotation"], dust_rot.inputs["Rotation"])
     h.lk(dust_e2r.outputs["Rotation"], dust_rot.inputs["Rotate By"])
 
-    # wide irregular organic scale variance with non-uniform axis multipliers
-    d_pow = h.ma('POWER', 1800, 1820, d_pos.outputs["Value"], 1.20)
-    d_ld0 = h.ma('MULTIPLY', 1940, 1820, d_pow.outputs["Value"], 2.6)
-    d_ld1 = h.ma('ADD', 2080, 1820, d_ld0.outputs["Value"], 0.45)
-    d_r0 = h.ma('MULTIPLY', 1980, 1700, cap_r.outputs["r_phys"], 4.0)
-    d_r1 = h.ma('MULTIPLY', 2220, 1760, d_r0.outputs["Value"],
+    # Macro fiber tuft scale:
+    # Strand Radius * (16.0 + 46.0 * POWER(dust_load, 1.15)) * rand(0.35..1.65)
+    d_pow = h.ma('POWER', 2380, 1740, d_pos.outputs["Value"], 1.15)
+    d_ld0 = h.ma('MULTIPLY', 2520, 1740, d_pow.outputs["Value"], 46.0)
+    d_ld1 = h.ma('ADD', 2660, 1740, d_ld0.outputs["Value"], 16.0)
+    d_r1 = h.ma('MULTIPLY', 2800, 1740, g["Strand Radius"],
                 d_ld1.outputs["Value"])
-    seed_dsz = h.ma('ADD', 2080, 1940, g["Seed"], 29.0)
-    rv_dsz = h.n("FunctionNodeRandomValue", 2240, 1940, data_type='FLOAT',
+    seed_dsz = h.ma('ADD', 2600, 2000, g["Seed"], 29.0)
+    rv_dsz = h.n("FunctionNodeRandomValue", 2760, 2000, data_type='FLOAT',
                  label="dust size var")
     dzmn, dzmx = minmax_sockets(rv_dsz)
     dzmn.default_value = 0.35
-    dzmx.default_value = 1.85
+    dzmx.default_value = 1.65
     h.lk(seed_dsz.outputs["Value"], rv_dsz.inputs["Seed"])
-    d_r = h.ma('MULTIPLY', 2400, 1760, d_r1.outputs["Value"],
+    d_r = h.ma('MULTIPLY', 2940, 1760, d_r1.outputs["Value"],
                _rv_value(rv_dsz))
-    d_rx = h.ma('MULTIPLY', 2560, 1840, d_r.outputs["Value"], 0.90)
-    d_ry = h.ma('MULTIPLY', 2560, 1720, d_r.outputs["Value"], 1.10)
-    d_rz = h.ma('MULTIPLY', 2560, 1600, d_r.outputs["Value"], 1.40)
-    d_scale = h.n("ShaderNodeCombineXYZ", 2720, 1720, label="dust scale")
+    d_rx = h.ma('MULTIPLY', 3080, 1860, d_r.outputs["Value"], 0.90)
+    d_ry = h.ma('MULTIPLY', 3080, 1740, d_r.outputs["Value"], 0.90)
+    d_rz = h.ma('MULTIPLY', 3080, 1620, d_r.outputs["Value"], 0.85)
+    d_scale = h.n("ShaderNodeCombineXYZ", 3220, 1740, label="dust scale")
     h.lk(d_rx.outputs["Value"], d_scale.inputs["X"])
     h.lk(d_ry.outputs["Value"], d_scale.inputs["Y"])
     h.lk(d_rz.outputs["Value"], d_scale.inputs["Z"])
 
-    dust_iop = h.n("GeometryNodeInstanceOnPoints", 2880, 1500,
-                   label="instance dust")
+    dust_iop = h.n("GeometryNodeInstanceOnPoints", 3400, 1460,
+                   label="instance 4-variant floss")
     h.lk(dust_pts.outputs["Geometry"], dust_iop.inputs["Points"])
-    h.lk(dust_tuft.outputs["Geometry"], dust_iop.inputs["Instance"])
+    h.lk(dust_variants.outputs["Geometry"], dust_iop.inputs["Instance"])
+    dust_iop.inputs["Pick Instance"].default_value = True
+    h.lk(_rv_value(rv_vidx), dust_iop.inputs["Instance Index"])
     h.lk(dust_rot.outputs["Rotation"], dust_iop.inputs["Rotation"])
     h.lk(d_scale.outputs["Vector"], dust_iop.inputs["Scale"])
 
-    dust_real = h.n("GeometryNodeRealizeInstances", 3020, 1500)
+    dust_real = h.n("GeometryNodeRealizeInstances", 3580, 1460)
     h.lk(dust_iop.outputs["Instances"], dust_real.inputs["Geometry"])
-    dust_mat = h.n("GeometryNodeSetMaterial", 3220, 1500, label="dust mat")
-    h.lk(dust_real.outputs["Geometry"], dust_mat.inputs["Geometry"])
+
+    # Post-realize world-space 3D noise warp (300 um unique per-vertex organic
+    # warp) + subtle gravity-pull -Z droop (-0.00045 * dust_load modulated by
+    # noise) so draped cotton floss visibly hangs off the underside of strands!
+    dw_pos = h.n("GeometryNodeInputPosition", 3520, 1860)
+    dw_noise = h.n("ShaderNodeTexNoise", 3680, 1860,
+                   label="world-space unique warp")
+    h.lk(dw_pos.outputs["Position"], dw_noise.inputs["Vector"])
+    dw_noise.inputs["Scale"].default_value = 620.0
+    dw_noise.inputs["Detail"].default_value = 5.0
+    dw_noise.inputs["Roughness"].default_value = 0.72
+    dw_o0 = h.vm('SUBTRACT', 3840, 1860, dw_noise.outputs["Color"],
+                 (0.5, 0.5, 0.5))
+    dw_warp = h.vscale(4000, 1860, dw_o0.outputs["Vector"], 0.00024)
+
+    dw_dload = h.named('FLOAT', A_DUST_LOAD, 3520, 2060)
+    dw_dpos = h.ma('MAXIMUM', 3680, 2060, dw_dload.outputs["Attribute"], 0.0)
+    dw_gm0 = h.ma('MULTIPLY', 3680, 2200, dw_noise.outputs["Fac"], 0.80)
+    dw_gmod = h.ma('ADD', 3820, 2200, dw_gm0.outputs["Value"], 0.40)
+    dw_g0 = h.ma('MULTIPLY', 3840, 2100, dw_dpos.outputs["Value"],
+                 dw_gmod.outputs["Value"])
+    dw_gz = h.ma('MULTIPLY', 3980, 2100, dw_g0.outputs["Value"], -0.00035)
+    dw_gvec = h.n("ShaderNodeCombineXYZ", 4120, 2100, label="floss gravity")
+    h.lk(dw_gz.outputs["Value"], dw_gvec.inputs["Z"])
+    dw_off = h.vm('ADD', 4160, 1920, dw_warp.outputs["Vector"],
+                  dw_gvec.outputs["Vector"], label="warp + gravity")
+
+    dust_warp = h.n("GeometryNodeSetPosition", 3860, 1600,
+                    label="unique world warp + droop")
+    h.lk(dust_real.outputs["Geometry"], dust_warp.inputs["Geometry"])
+    h.lk(dw_off.outputs["Vector"], dust_warp.inputs["Offset"])
+
+    dust_mat = h.n("GeometryNodeSetMaterial", 4040, 1600, label="dust mat")
+    h.lk(dust_warp.outputs["Geometry"], dust_mat.inputs["Geometry"])
     h.lk(g["Dust Material"], dust_mat.inputs["Material"])
 
-    dust_switch = h.n("GeometryNodeSwitch", 3420, 1500,
+    dust_switch = h.n("GeometryNodeSwitch", 4220, 1600,
                       input_type='GEOMETRY', label="dust floccules on/off")
     h.lk(g["Dust Floccules"], dust_switch.inputs["Switch"])
     h.lk(dust_mat.outputs["Geometry"], dust_switch.inputs["True"])
@@ -666,8 +894,8 @@ def _build_group():
     pad_rot = h.n("FunctionNodeEulerToRotation", 1480, 2100)
     h.lk(_rv_value(rv_prot), pad_rot.inputs["Euler"])
 
-    pad_r = h.ma('MULTIPLY', 1300, 2240, g["Strand Radius"], 3.8)
-    pad_h = h.ma('MULTIPLY', 1300, 2380, g["Strand Radius"], 1.2)
+    pad_r = h.ma('MULTIPLY', 1300, 2240, g["Strand Radius"], 5.0)
+    pad_h = h.ma('MULTIPLY', 1300, 2380, g["Strand Radius"], 1.6)
     pad_scale = h.n("ShaderNodeCombineXYZ", 1500, 2300, label="pad scale")
     h.lk(pad_r.outputs["Value"], pad_scale.inputs["X"])
     h.lk(pad_r.outputs["Value"], pad_scale.inputs["Y"])
@@ -1086,7 +1314,7 @@ def _build_group():
     return nt
 
 
-STRANDIFY_VERSION = 19
+STRANDIFY_VERSION = 32
 
 
 def ensure_strandify_group():

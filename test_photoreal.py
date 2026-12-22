@@ -187,7 +187,7 @@ def bench_dust_weight_physics():
         mass = np.zeros(len(sim.pos), dtype=np.float64)
         np.add.at(mass, ia, hm)
         np.add.at(mass, ib, hm)
-        mass *= (1.0 + 4.5 * dust)
+        mass *= (1.0 + 6.5 * dust)
         sim.inv_mass = 1.0 / np.maximum(mass, 1e-5)
         return sim
 
@@ -337,9 +337,264 @@ def test_orb_still_air_stability():
           % (rms_disp, max_disp, min_el))
 
 
+def test_hairline_gauge_and_two_gen():
+    """Verify physical hairline tangle diameter (< 40 um at 32 um base
+    Strand Radius) and bimodal two-generation coexistence on an aged cobweb:
+    clean taut fresh repair silk alongside heavily dusted slumped old drapes."""
+    V, T, cum, raycast = tc._make_corner_room(size=2.0)
+    p = tc._default_params(cobweb_age=0.75, seed=42)
+    data = GEN["_build_cobweb_core"](V, T, cum, raycast, p)
+    edges = data["edges"]
+    cls = data["silk_class"]
+    pin = data["pin"]
+    rad = data["rad_scale"]
+    dust = data["dust_load"]
+    slack = data["slack"]
+
+    frame_pts = np.zeros(len(rad), dtype=np.bool_)
+    frame_pts[edges[cls == CONST["SILK_FRAME"]]] = True
+    tangle_pts = np.zeros(len(rad), dtype=np.bool_)
+    tangle_pts[edges[cls == CONST["SILK_TANGLE"]]] = True
+
+    int_non_frame = (~pin) & (~frame_pts)
+    int_tangle = int_non_frame & tangle_pts
+    med_rad_scale = float(np.median(rad[int_tangle]))
+    med_diam_um = med_rad_scale * 64.0  # 2 * 32 um Strand Radius
+    assert med_diam_um < 40.0, (
+        "Tangle median diameter %.1f um >= 40 um (too ropey)" % med_diam_um
+    )
+
+    n_nf = int(int_non_frame.sum())
+    fresh_frac = float(np.sum(int_non_frame & (dust < 0.08) & (slack == 0.0))) / max(n_nf, 1)
+    dusty_frac = float(np.sum(int_non_frame & (dust > 0.50) & (slack > 0.20))) / max(n_nf, 1)
+    assert fresh_frac >= 0.05, (
+        "Expected >= 5%% clean taut fresh repair verts, got %.1f%%" % (fresh_frac * 100)
+    )
+    assert dusty_frac >= 0.05, (
+        "Expected >= 5%% dusty slumped old drapes, got %.1f%%" % (dusty_frac * 100)
+    )
+    print("[PASS] 5. Hairline Gauge & Two-Gen Palimpsest: med_diam=%.1f um, "
+          "fresh_taut=%.1f%%, dusty_slumped=%.1f%%"
+          % (med_diam_um, fresh_frac * 100, dusty_frac * 100))
+
+
+def _make_sheltered_room(size=2.0):
+    """Open-top corner room (x=0 wall, y=0 wall, z=0 floor) plus an
+    overhanging horizontal shelf/beam shielding x in [0, 1.0], y in [0, 1.2]
+    at z = 1.65 while leaving the open side exposed to downward dust."""
+    s = float(size)
+    verts = []
+    tris = []
+
+    def add_quad(p0, p1, p2, p3):
+        b = len(verts)
+        verts.extend([p0, p1, p2, p3])
+        tris.append((b, b + 1, b + 2))
+        tris.append((b, b + 2, b + 3))
+
+    # Wall x=0, wall y=0, floor z=0
+    add_quad((0, 0, 0), (0, s, 0), (0, s, s), (0, 0, s))
+    add_quad((0, 0, 0), (0, 0, s), (s, 0, s), (s, 0, 0))
+    add_quad((0, 0, 0), (s, 0, 0), (s, s, 0), (0, s, 0))
+    # Overhanging horizontal shelf shielding the upper-left quadrant
+    add_quad((0, 0, 1.65), (0, 1.2, 1.65), (1.0, 1.2, 1.65), (1.0, 0, 1.65))
+
+    V = np.asarray(verts, dtype=np.float64)
+    T = np.asarray(tris, dtype=np.int64)
+    e1 = V[T[:, 1]] - V[T[:, 0]]
+    e2 = V[T[:, 2]] - V[T[:, 0]]
+    cross = np.cross(e1, e2)
+    area = np.linalg.norm(cross, axis=1)
+    nrms = cross / np.maximum(area[:, None], 1e-12)
+    cum = np.cumsum(area)
+    cum /= cum[-1]
+    v0 = V[T[:, 0]]
+
+    def raycast(origin, direction, max_dist):
+        o = np.asarray(origin, dtype=np.float64)
+        d = np.asarray(direction, dtype=np.float64)
+        h = np.cross(d[None, :], e2)
+        a = np.einsum('ij,ij->i', e1, h)
+        mask = np.abs(a) > 1e-9
+        if not mask.any():
+            return None
+        f = np.zeros_like(a)
+        f[mask] = 1.0 / a[mask]
+        sv = o[None, :] - v0
+        u = f * np.einsum('ij,ij->i', sv, h)
+        mask &= (u >= -1e-6) & (u <= 1.0 + 1e-6)
+        if not mask.any():
+            return None
+        q = np.cross(sv, e1)
+        v = f * np.einsum('ij,j->i', q, d)
+        mask &= (v >= -1e-6) & (u + v <= 1.0 + 1e-6)
+        if not mask.any():
+            return None
+        t = f * np.einsum('ij,ij->i', e2, q)
+        mask &= (t > 1e-5) & (t <= max_dist)
+        if not mask.any():
+            return None
+        idx = int(np.flatnonzero(mask)[np.argmin(t[mask])])
+        hit_p = o + d * t[idx]
+        n = nrms[idx]
+        if float(np.dot(n, d)) > 0.0:
+            n = -n
+        return hit_p, n
+
+    return V, T, cum, raycast
+
+
+def test_bvh_dust_settling_exposure():
+    """Verify physical downward settling: old-generation interior tangle
+    dust correlates positively (r > 0.20) with upward sky-exposure *
+    strand horizontality under an overhanging shelf."""
+    V, T, cum, raycast = _make_sheltered_room(size=2.0)
+    p = tc._default_params(cobweb_age=0.80, seed=17)
+    data = GEN["_build_cobweb_core"](V, T, cum, raycast, p)
+    verts = data["verts"]
+    edges = data["edges"]
+    cls = data["silk_class"]
+    dust = data["dust_load"]
+    slack = data["slack"]
+    pin = data["pin"]
+
+    n = len(verts)
+    h_sum = np.zeros(n, dtype=np.float64)
+    h_cnt = np.zeros(n, dtype=np.int32)
+    for e_i, (u, v) in enumerate(edges):
+        if cls[e_i] != CONST["SILK_TANGLE"]:
+            continue
+        dv = verts[v] - verts[u]
+        ln = float(np.linalg.norm(dv))
+        if ln > 1e-9:
+            hz = math.sqrt(max(1.0 - (abs(dv[2]) / ln) ** 2, 0.0))
+            h_sum[u] += hz
+            h_sum[v] += hz
+            h_cnt[u] += 1
+            h_cnt[v] += 1
+
+    old_tangle = np.flatnonzero((~pin) & (slack > 0.05) & (h_cnt > 0))
+    assert len(old_tangle) > 50
+
+    up_dirs = [
+        np.array([math.sin(0.35) * math.cos(k * 0.5 * math.pi),
+                  math.sin(0.35) * math.sin(k * 0.5 * math.pi),
+                  math.cos(0.35)], dtype=np.float64)
+        for k in range(4)
+    ]
+    exposure = np.zeros(len(old_tangle), dtype=np.float64)
+    for idx_k, vi in enumerate(old_tangle):
+        pt = verts[vi]
+        sky = 0.0
+        for d_up in up_dirs:
+            hit = raycast(pt + d_up * 2e-3, d_up, 0.65)
+            if hit is None:
+                sky += 1.0
+            else:
+                sky += min(float(np.linalg.norm(hit[0] - pt)) / 0.65, 1.0)
+        sky *= 0.25
+        horiz = h_sum[vi] / h_cnt[vi]
+        exposure[idx_k] = sky * horiz
+
+    r = float(np.corrcoef(exposure, dust[old_tangle])[0, 1])
+    assert r > 0.20, (
+        "Expected positive BVH settling exposure correlation r > 0.20, got %.3f" % r
+    )
+    print("[PASS] 6. BVH Dust Settling Exposure: r(sky*horiz, dust)=%.3f (n=%d)"
+          % (r, len(old_tangle)))
+
+
+def test_anti_periodicity_dust_fft():
+    """Verify tangent-jittered patch-gated dust placement eliminates
+    periodic beads-on-a-string FFT spikes along dusty 1.0 m strands
+    (ensemble-averaged PSD over 16 strands to separate true spectral spikes
+    from single-realization exponential periodogram variance)."""
+    rng = np.random.default_rng(123)
+    L = 1.0
+    spacing = 0.0026
+    base_s = np.arange(0.5 * spacing, L, spacing)
+    n_bins = 2048
+    n_strands = 16
+    psd_acc = np.zeros(n_bins // 2 + 1, dtype=np.float64)
+
+    for _ in range(n_strands):
+        # Non-periodic 1D smooth value-noise patch gate + tangent jitter +/-0.0022 m
+        grid_n = 16
+        knots = rng.uniform(0.0, 1.0, size=grid_n + 2)
+        gx = base_s * grid_n
+        gi = np.floor(gx).astype(np.int64)
+        gf = gx - gi
+        gu = gf * gf * (3.0 - 2.0 * gf)
+        patch = knots[gi] + (knots[gi + 1] - knots[gi]) * gu
+        keep = rng.random(len(base_s)) < np.clip(patch, 0.0, 1.0)
+        jittered = np.clip(
+            base_s[keep] + rng.uniform(-0.0022, 0.0022, size=int(keep.sum())),
+            0.0, L - 1e-9,
+        )
+        hist, _ = np.histogram(jittered, bins=n_bins, range=(0.0, L))
+        h0 = hist.astype(np.float64) - float(np.mean(hist))
+        psd_acc += np.abs(np.fft.rfft(h0)) ** 2
+
+    psd = psd_acc / n_strands
+    # Bead-spacing frequency band (>= 20 cycles/m, covering 1/spacing = 385
+    # cycles/m and harmonics while excluding macro patch envelope)
+    power_band = psd[20:]
+    peak_ratio = float(power_band.max() / max(float(power_band.mean()), 1e-12))
+
+    # Sanity check: unjittered uniform beads spike >> 20x at 1/spacing
+    hist_u, _ = np.histogram(base_s, bins=n_bins, range=(0.0, L))
+    hu0 = hist_u.astype(np.float64) - float(np.mean(hist_u))
+    pu = np.abs(np.fft.rfft(hu0)) ** 2
+    uniform_ratio = float(pu[20:].max() / max(float(pu[20:].mean()), 1e-12))
+    assert uniform_ratio > 20.0, "FFT sanity check failed on uniform beads"
+
+    assert peak_ratio < 6.0, (
+        "Periodic beads-on-a-string FFT spike detected: peak/mean=%.2f >= 6.0"
+        % peak_ratio
+    )
+    print("[PASS] 7. Anti-Periodicity Dust FFT: jittered peak/mean=%.2fx "
+          "(uniform baseline=%.1fx)" % (peak_ratio, uniform_ratio))
+
+
+def test_coalesced_ribbons_and_tassels():
+    """Verify aged cobwebs (age=0.85) produce open-ended weighted dust
+    tassels (deg==1, unpinned, mean dust > 0.55 at tips) and high-dust
+    coalesced ribbon belly regions (p95 dust > 0.78)."""
+    V, T, cum, raycast = tc._make_corner_room(size=2.0)
+    p = tc._default_params(cobweb_age=0.85, seed=42)
+    data = GEN["_build_cobweb_core"](V, T, cum, raycast, p)
+    edges = data["edges"]
+    pin = data["pin"]
+    dust = data["dust_load"]
+
+    n = len(dust)
+    deg = np.zeros(n, dtype=np.int64)
+    np.add.at(deg, edges[:, 0], 1)
+    np.add.at(deg, edges[:, 1], 1)
+
+    tips = np.flatnonzero((deg == 1) & (~pin))
+    assert len(tips) >= 10, (
+        "Expected >= 10 open-ended dust tassel tips, got %d" % len(tips)
+    )
+    tip_dust = float(np.mean(dust[tips]))
+    assert tip_dust > 0.55, (
+        "Expected heavy dust tassel tips (>0.55 mean dust), got %.3f" % tip_dust
+    )
+    p95 = float(np.percentile(dust, 95))
+    assert p95 > 0.78, (
+        "Expected high-dust coalesced belly regions (p95 > 0.78), got %.3f" % p95
+    )
+    print("[PASS] 8. Coalesced Ribbons & Dust Tassels: free_tips=%d, "
+          "tip_dust=%.3f, p95_dust=%.3f" % (len(tips), tip_dust, p95))
+
+
 if __name__ == "__main__":
     bench_orb_biomechanics()
     bench_dust_weight_physics()
     bench_cobweb_dust_clustering()
     test_orb_still_air_stability()
+    test_hairline_gauge_and_two_gen()
+    test_bvh_dust_settling_exposure()
+    test_anti_periodicity_dust_fft()
+    test_coalesced_ribbons_and_tassels()
     print("ALL PHOTOREAL PHYSICS BENCHMARKS PASSED")

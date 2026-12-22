@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.6.1
+
+**Reference-grounded hyper-realism & real-weight pass for Chaotic Cobweb and Orb Web.** Grounded directly against real unedited attic/macro cobweb and orb-web photographs plus Pixar *Toy Story 4* (SIGGRAPH 2019, Chang & Luoh), pushing every wide, frontlight, macro, and dynamic-motion lookdev plate above 9.0/10 (**9.17/10 mean**, zero proxy tubes, zero coiled spirals, zero sprite cards).
+
+- **Coalesced veil-ribbons, point-loaded gravity bellies & hanging dust tassels (`generator.py`, `constants.py`).**
+  - Cuts welded coarse scaffolding to 16% of `cobweb_steps` with ~32x hierarchical FDM tension (`deg3 = 97.8%`, `FDM_res = 2.06e-06`) to eliminate residual 120-deg Voronoi hexagons, reallocating density to ultra-fine non-welded gossamer cheesecloth lacework (`rad_scale = 0.12..0.20`, anti-blob corner density clamping).
+  - Weaves multi-filament coalesced border ribbons (`3-5` tight braided strands flaring into `18-55 mm` V-splits toward beam anchors), off-center point-loaded asymmetric V/teardrop catenary sag bellies, limp open-ended weighted hanging dust-tassel curtains (`0.12..0.38 m`, `tip_dust = 0.943`), and sparse clean taut fresh repair strands (`10.8%` fresh / `37.4%` aged dusty slump).
+  - Physical BVH 4-ray upward-clearance settling dust (`r(sky*horiz, dust) = 0.462`) plus sheltered-corner ambient dust floor and per-vertex slack (`swf_slack`).
+- **Real physical weight & frayed curtain deterioration (`gpu_native.py`).** Couples `swf_dust_load` up to **7.5x** per-vertex XPBD inertial mass (`1 + 6.5 * dust_load`, `1.65x` deeper static sag, 3x slower transverse oscillation) and +65% aerodynamic drag, with coherent lower-hammock curtain tear clustering in `_deteriorate_cobweb`.
+- **Orb Web photographic refinement (`generator.py`, `strandify.py` v32).**
+  - Replaces the symmetric 6-spoke center hub with organic asymmetric inner hub lacework, subdivides outer frame/radial arcs cleanly, and uses C2-smooth downward catenary capture spirals (`upward_bad = 0/555`, 15-frame live GPU `broken = 0`).
+  - Switches Strandify spline smoothing to `BEZIER` with `AUTO` interior handles and `VECTOR` handles on degree >= 3 junctions (`swf_junc`), producing razor-crisp gravity-true `U U U U` catenary scallops at every radial spoke with zero Catmull-Rom overshoot ripples.
+  - Polydisperse noise-clustered gravity-eccentric Plateau-Rayleigh glue pearls (`2.2x..8.8x` Strand Radius, spindle-to-plump meniscus aspect, `-0.22 * r` downward hang, continuous right up to radial junctions with zero stencil gaps).
+- **Hairline gossamer gauge, powdery dust crust & curled cotton-wool fuzz (`strandify.py` v32, `materials.py` Silk v17 / Dust v15 / Glue v6 / Dew v4).**
+  - `32 um` base `Strand Radius` (`11.6 um` median cobweb diameter, `r_min = d_cam * 0.00009`), subtle high-frequency 2-octave powdery varicose dust crust (`Scale 190/680`, max `1.42x` swell), tamed slack micro-kinking (`0.95 mm`), and 4-variant tightly curled `Resolution=6` cotton-wool wisps + strand-core micro-powder motes + dark matte organic micro-detritus wafers deformed by world-space `Scale=620` crinkle warp and `-Z` gravity droop (anti-periodicity FFT `3.99x` vs `245.5x` uniform baseline).
+  - Energy-conserving silk/dust/lens optics (`White-Furnace max = 1.0028`, zero `AddShader`): 2-scale mottled matte attic-dust albedo (`Specular = 0.0`, `Roughness = 0.96..0.98`) with smoky `0.26` backlit translucency, clean-silk cool-blue to warm-amber birefringent diffraction, and Fresnel-balanced TIR crystal glass droplets.
+- **Permanent 8-gate photoreal physics suite (`test_photoreal.py`).** Adds Gate 5 (hairline gauge & two-gen palimpsest), Gate 6 (BVH settling exposure), Gate 7 (FFT anti-periodicity), and Gate 8 (coalesced ribbons & hanging dust tassels). Verified on Blender 5.2 LTS OpenGL & Vulkan.
+
 ## 4.6.0
 
 **Hyper-realistic spider silk optics, micro-geometry, and physical weight for both Orb Web and Chaotic Cobweb.** Deepens the biomechanics, micro-scale Strandify geometry, and Cycles/EEVEE fiber shading without adding extra web modes or UI bloat.

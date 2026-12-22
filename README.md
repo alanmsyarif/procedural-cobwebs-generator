@@ -41,8 +41,9 @@ corner, prop or room and simulated spiders spin between the surfaces.
   surfaces below with weak breakaway basal anchors that pop loose before
   the frame tears.
 - **Age / Weathering** 0 = fresh taut house cobweb, 1 = aged dusty attic
-  drapes (heavier dust mass-loading up to 5.5x vertex inertia, deeper
-  catenary sag, softer compliance, weaker secondary anchors).
+  drapes (heavier BVH-settled dust mass-loading up to 7.5x vertex inertia,
+  coalesced veil-ribbons, hanging dust tassels, deeper point-loaded catenary
+  sag, softer compliance, weaker secondary anchors).
 
 **Web Shot** strands fired from an emitter over time. Each shot leaves at
 its own frame, flies at **Shot Speed**, sticks where it hits. A miss keeps

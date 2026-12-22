@@ -12,10 +12,10 @@ from .constants import (
     A_TENSION, A_SHOT, A_DUST_LOAD, A_COVERAGE,
 )
 
-SILK_VERSION  = 7
-DEW_VERSION   = 2
-DUST_VERSION  = 4
-GLUE_VERSION  = 4
+SILK_VERSION  = 17
+DEW_VERSION   = 4
+DUST_VERSION  = 15
+GLUE_VERSION  = 6
 SYNTH_VERSION = 2
 
 
@@ -197,14 +197,14 @@ def ensure_silk_material():
     cr = diff_ramp.color_ramp
     cr.interpolation = 'B_SPLINE'
     cr.elements[0].position = 0.0
-    cr.elements[0].color = (0.84, 0.89, 0.92, 1.0)  # subtle cool silver-cyan
+    cr.elements[0].color = (0.74, 0.83, 0.96, 1.0)  # cool silver-blue
     mid = cr.elements.new(0.5)
-    mid.color = (0.91, 0.90, 0.87, 1.0)             # warm ivory core
+    mid.color = (0.92, 0.91, 0.88, 1.0)             # warm pearl ivory core
     cr.elements[-1].position = 1.0
-    cr.elements[-1].color = (0.93, 0.88, 0.81, 1.0) # subtle warm amber glint
+    cr.elements[-1].color = (0.95, 0.84, 0.70, 1.0) # subtle warm amber
     lk(dp_res, _first_input(diff_ramp, "Fac", "Factor"))
 
-    glint_fac = _math(nt, -1300, 140, 'MULTIPLY', grazing, 0.38,
+    glint_fac = _math(nt, -1300, 140, 'MULTIPLY', grazing, 0.52,
                       clamp=True, label="grazing glint weight")
 
     silk_col = n("ShaderNodeMix"); silk_col.location = (-1000, 520)
@@ -241,7 +241,34 @@ def ensure_silk_material():
     mesh_fresnel.inputs["IOR"].default_value = 1.54
     mesh_fresnel_clamped = _clamp_val(
         nt, -760, 170, _first_output(mesh_fresnel, "Factor", "Fac"),
-        0.04, 0.78, label="dielectric fresnel")
+        0.04, 0.56, label="dielectric fresnel")
+
+    # High-frequency longitudinal breakup so specular highlights shimmer and
+    # flicker discontinuously along twisted birefringent spidroin silk
+    sheen_noise = n("ShaderNodeTexNoise"); sheen_noise.location = (-1560, -240)
+    sheen_noise.label = "longitudinal sheen breakup"
+    sheen_noise.inputs["Scale"].default_value = 65.0
+    sheen_noise.inputs["Detail"].default_value = 4.0
+    sheen_noise.inputs["Roughness"].default_value = 0.55
+    lk(tcoord.outputs["Object"], sheen_noise.inputs["Vector"])
+
+    gloss_rmap = n("ShaderNodeMapRange"); gloss_rmap.location = (-1260, -200)
+    gloss_rmap.clamp = True
+    gloss_rmap.label = "gloss roughness flicker"
+    gloss_rmap.inputs["From Min"].default_value = 0.25
+    gloss_rmap.inputs["From Max"].default_value = 0.75
+    gloss_rmap.inputs["To Min"].default_value = 0.16
+    gloss_rmap.inputs["To Max"].default_value = 0.32
+    lk(_first_output(sheen_noise, "Factor", "Fac"), gloss_rmap.inputs["Value"])
+
+    refr_rmap = n("ShaderNodeMapRange"); refr_rmap.location = (-1260, -380)
+    refr_rmap.clamp = True
+    refr_rmap.label = "refr roughness flicker"
+    refr_rmap.inputs["From Min"].default_value = 0.25
+    refr_rmap.inputs["From Max"].default_value = 0.75
+    refr_rmap.inputs["To Min"].default_value = 0.07
+    refr_rmap.inputs["To Max"].default_value = 0.18
+    lk(_first_output(sheen_noise, "Factor", "Fac"), refr_rmap.inputs["Value"])
 
     mesh_trans = n("ShaderNodeBsdfTranslucent"); mesh_trans.location = (-980, -10)
     mesh_trans.label = "backlit TT scatter"
@@ -250,7 +277,7 @@ def ensure_silk_material():
     mesh_refr = n("ShaderNodeBsdfRefraction"); mesh_refr.location = (-980, -160)
     mesh_refr.label = "dielectric TT refraction"
     lk(sc_res, mesh_refr.inputs["Color"])
-    mesh_refr.inputs["Roughness"].default_value = 0.09
+    lk(refr_rmap.outputs["Result"], mesh_refr.inputs["Roughness"])
     mesh_refr.inputs["IOR"].default_value = 1.54
 
     mesh_interior = _link_mix_shader(
@@ -261,7 +288,7 @@ def ensure_silk_material():
     mesh_gloss = n("ShaderNodeBsdfGlossy"); mesh_gloss.location = (-720, -240)
     mesh_gloss.label = "grazing R specular"
     lk(sc_res, mesh_gloss.inputs["Color"])
-    mesh_gloss.inputs["Roughness"].default_value = 0.10
+    lk(gloss_rmap.outputs["Result"], mesh_gloss.inputs["Roughness"])
 
     mesh_silk = _link_mix_shader(
         nt, -420, 40, mesh_fresnel_clamped,
@@ -299,32 +326,75 @@ def ensure_silk_material():
         nt, -1340, -450, 'MULTIPLY',
         _first_output(dust_attr, "Factor", "Fac"), dust_mod.outputs["Result"],
         label="floccule breakup")
-    dust_scaled = _math(nt, -1120, -450, 'MULTIPLY', dust_breakup, 0.92,
+    dust_scaled = _math(nt, -1120, -450, 'MULTIPLY', dust_breakup, 1.15,
                         label="dust weight")
     dust_eff = _clamp_val(nt, -900, -450, dust_scaled, 0.0, 0.95,
                           label="dust_eff")
 
+    # 2-scale mottled powdery attic-dust ColorRamp + powdery micro-granule bump
+    dust_macro = n("ShaderNodeTexNoise"); dust_macro.location = (-1850, -860)
+    dust_macro.label = "dust macro mottle"
+    dust_macro.inputs["Scale"].default_value = 35.0
+    dust_macro.inputs["Detail"].default_value = 4.0
+    dust_macro.inputs["Roughness"].default_value = 0.65
+    lk(tcoord.outputs["Object"], dust_macro.inputs["Vector"])
+
+    dust_fine = n("ShaderNodeTexNoise"); dust_fine.location = (-1850, -1060)
+    dust_fine.label = "dust fine powder"
+    dust_fine.inputs["Scale"].default_value = 260.0
+    dust_fine.inputs["Detail"].default_value = 5.0
+    dust_fine.inputs["Roughness"].default_value = 0.75
+    lk(tcoord.outputs["Object"], dust_fine.inputs["Vector"])
+
+    dust_mottle_mix = n("ShaderNodeMix"); dust_mottle_mix.location = (-1580, -960)
+    dust_mottle_mix.data_type = 'FLOAT'
+    dust_mottle_mix.clamp_factor = True
+    dust_mottle_mix.clamp_result = True
+    dust_mottle_mix.label = "2-scale dust mottle"
+    dm_fac, dm_a, dm_b, dm_res = _mix_io(dust_mottle_mix)
+    dm_fac.default_value = 0.45
+    lk(_first_output(dust_macro, "Factor", "Fac"), dm_a)
+    lk(_first_output(dust_fine, "Factor", "Fac"), dm_b)
+
+    dust_ramp = n("ShaderNodeValToRGB"); dust_ramp.location = (-1320, -960)
+    dust_ramp.label = "powdery attic dust"
+    sdr = dust_ramp.color_ramp
+    sdr.elements[0].position = 0.0
+    sdr.elements[0].color = (0.34, 0.31, 0.27, 1.0)  # dark warm-umber clot core
+    smid = sdr.elements.new(0.5)
+    smid.color = (0.50, 0.47, 0.42, 1.0)             # warm dusty taupe
+    sdr.elements[-1].position = 1.0
+    sdr.elements[-1].color = (0.62, 0.59, 0.54, 1.0) # soft smoky ash ridge
+    lk(dm_res, _first_input(dust_ramp, "Fac", "Factor"))
+
+    dust_gran = n("ShaderNodeTexNoise"); dust_gran.location = (-1620, -760)
+    dust_gran.label = "powdery micro-granules"
+    dust_gran.inputs["Scale"].default_value = 320.0
+    dust_gran.inputs["Detail"].default_value = 6.0
+    dust_gran.inputs["Roughness"].default_value = 0.80
+    lk(tcoord.outputs["Object"], dust_gran.inputs["Vector"])
+
     dust_bump = n("ShaderNodeBump"); dust_bump.location = (-1340, -760)
-    dust_bump.inputs["Strength"].default_value = 0.08
+    dust_bump.inputs["Strength"].default_value = 0.32
     dust_bump.inputs["Distance"].default_value = 0.002
-    lk(_first_output(dust_noise, "Factor", "Fac"), dust_bump.inputs["Height"])
+    lk(_first_output(dust_gran, "Factor", "Fac"), dust_bump.inputs["Height"])
 
     dust_pr = n("ShaderNodeBsdfPrincipled"); dust_pr.location = (-900, -720)
-    dust_pr.label = "matte lint"
-    dust_pr.inputs["Base Color"].default_value = (0.70, 0.67, 0.62, 1.0)
-    dust_pr.inputs["Roughness"].default_value = 0.90
-    _set_input(dust_pr, 0.65, "Sheen Weight", "Sheen")
-    _set_input(dust_pr, 0.75, "Sheen Roughness")
-    _set_input(dust_pr, 0.15, "Specular IOR Level", "Specular")
+    dust_pr.label = "matte powdery dust"
+    lk(dust_ramp.outputs["Color"], dust_pr.inputs["Base Color"])
+    dust_pr.inputs["Roughness"].default_value = 0.96
+    _set_input(dust_pr, 0.94, "Sheen Weight", "Sheen")
+    _set_input(dust_pr, 0.85, "Sheen Roughness")
+    _set_input(dust_pr, 0.0, "Specular IOR Level", "Specular")
     lk(dust_bump.outputs["Normal"], dust_pr.inputs["Normal"])
 
     dust_trans = n("ShaderNodeBsdfTranslucent"); dust_trans.location = (-900, -1080)
-    dust_trans.label = "backlit dust"
-    dust_trans.inputs["Color"].default_value = (0.76, 0.73, 0.68, 1.0)
+    dust_trans.label = "smoky backlit dust"
+    lk(dust_ramp.outputs["Color"], dust_trans.inputs["Color"])
     lk(dust_bump.outputs["Normal"], dust_trans.inputs["Normal"])
 
     dust_bsdf = _link_mix_shader(
-        nt, -560, -820, 0.36,
+        nt, -560, -820, 0.26,
         dust_pr.outputs["BSDF"], dust_trans.outputs["BSDF"],
         label="dust BSDF")
 
@@ -355,16 +425,39 @@ def ensure_silk_material():
     lk(has_cov, cm_fac)
     lk(_first_output(cov_attr, "Factor", "Fac"), cm_b)
 
-    cov_soft = _math(nt, -880, -110, 'POWER', cm_res, 0.85,
+    cov_soft = _math(nt, -880, -110, 'POWER', cm_res, 0.72,
                      clamp=True, label="perceptual coverage")
+    cov_dust = _math(nt, -880, 40, 'POWER', cm_res, 0.58,
+                     clamp=True, label="dusty matte coverage")
+    cov_eff_node = n("ShaderNodeMix"); cov_eff_node.location = (-660, -60)
+    cov_eff_node.data_type = 'FLOAT'
+    cov_eff_node.clamp_factor = True
+    cov_eff_node.clamp_result = True
+    cov_eff_node.label = "effective coverage"
+    ce_fac, ce_a, ce_b, cov_eff = _mix_io(cov_eff_node)
+    lk(dust_eff, ce_fac)
+    lk(cov_soft, ce_a)
+    lk(cov_dust, ce_b)
+
+    op_flicker = n("ShaderNodeMapRange"); op_flicker.location = (-1260, -560)
+    op_flicker.clamp = True
+    op_flicker.label = "longitudinal opacity var"
+    op_flicker.inputs["From Min"].default_value = 0.25
+    op_flicker.inputs["From Max"].default_value = 0.75
+    op_flicker.inputs["To Min"].default_value = 0.78
+    op_flicker.inputs["To Max"].default_value = 1.12
+    lk(_first_output(sheen_noise, "Factor", "Fac"), op_flicker.inputs["Value"])
 
     graz_pow = _math(nt, -1320, -280, 'POWER', grazing, 0.85,
                      clamp=True, label="grazing curve")
     clean_op_raw = _math(
         nt, -1120, -280, 'MULTIPLY_ADD', graz_pow, 0.76, 0.19,
         clamp=True, label="0.19 + 0.76 * grazing^0.85")
+    clean_op_mod = _math(
+        nt, -1000, -280, 'MULTIPLY', clean_op_raw,
+        op_flicker.outputs["Result"], label="flickered clean opacity")
     clean_opacity = _clamp_val(
-        nt, -920, -280, clean_op_raw, 0.0, 0.94, label="clean opacity")
+        nt, -860, -280, clean_op_mod, 0.0, 0.94, label="clean opacity")
 
     base_op_mix = n("ShaderNodeMix"); base_op_mix.location = (-660, -340)
     base_op_mix.data_type = 'FLOAT'
@@ -372,13 +465,13 @@ def ensure_silk_material():
     base_op_mix.clamp_result = True
     base_op_mix.label = "base opacity"
     bo_fac, bo_a, bo_b, bo_res = _mix_io(base_op_mix)
-    bo_b.default_value = 0.96
+    bo_b.default_value = 0.70
     lk(dust_eff, bo_fac)
     lk(clean_opacity, bo_a)
 
-    raw_opacity = _math(nt, -360, -220, 'MULTIPLY', cov_soft, bo_res,
+    raw_opacity = _math(nt, -360, -220, 'MULTIPLY', cov_eff, bo_res,
                         label="coverage * base_opacity")
-    final_opacity = _clamp_val(nt, -140, -220, raw_opacity, 0.06, 0.96,
+    final_opacity = _clamp_val(nt, -140, -220, raw_opacity, 0.04, 0.84,
                                label="final opacity")
 
     transp = n("ShaderNodeBsdfTransparent"); transp.location = (160, 420)
@@ -426,17 +519,35 @@ def ensure_dew_material():
     nt = mat.node_tree
     n, lk = nt.nodes.new, nt.links.new
 
-    glass = n("ShaderNodeBsdfGlass"); glass.location = (0, 140)
+    glass = n("ShaderNodeBsdfGlass"); glass.location = (-120, 220)
     glass.inputs["Color"].default_value = (0.985, 0.992, 1.0, 1.0)
     glass.inputs["IOR"].default_value = 1.333
-    glass.inputs["Roughness"].default_value = 0.015
+    glass.inputs["Roughness"].default_value = 0.006
 
-    # Transparent shadow pass with subtle Fresnel rim attenuation
-    lp = n("ShaderNodeLightPath"); lp.location = (0, 420)
-    fres = n("ShaderNodeFresnel"); fres.location = (-460, -160)
+    # Transparent shadow pass + tight grazing-only backlit TIR rim crescent
+    lp = n("ShaderNodeLightPath"); lp.location = (120, 460)
+    fres = n("ShaderNodeFresnel"); fres.location = (-560, -160)
     fres.inputs["IOR"].default_value = 1.333
 
-    smap = n("ShaderNodeMapRange"); smap.location = (-230, -160)
+    tir_map = n("ShaderNodeMapRange"); tir_map.location = (-320, 60)
+    tir_map.clamp = True
+    tir_map.label = "Fresnel TIR sparkle"
+    tir_map.inputs["From Min"].default_value = 0.0
+    tir_map.inputs["From Max"].default_value = 1.0
+    tir_map.inputs["To Min"].default_value = 0.03
+    tir_map.inputs["To Max"].default_value = 0.14
+    lk(_first_output(fres, "Factor", "Fac"), tir_map.inputs["Value"])
+
+    tir_trans = n("ShaderNodeBsdfTranslucent"); tir_trans.location = (-120, 20)
+    tir_trans.label = "TIR forward sparkle"
+    tir_trans.inputs["Color"].default_value = (0.94, 0.96, 0.98, 1.0)
+
+    droplet_bsdf = _link_mix_shader(
+        nt, 120, 160, tir_map.outputs["Result"],
+        glass.outputs["BSDF"], tir_trans.outputs["BSDF"],
+        label="crystal lens + TIR sparkle")
+
+    smap = n("ShaderNodeMapRange"); smap.location = (-230, -200)
     smap.clamp = True
     smap.inputs["From Min"].default_value = 0.0
     smap.inputs["From Max"].default_value = 1.0
@@ -444,16 +555,16 @@ def ensure_dew_material():
     smap.inputs["To Max"].default_value = 0.70
     lk(_first_output(fres, "Factor", "Fac"), smap.inputs["Value"])
 
-    shadow_bsdf = n("ShaderNodeBsdfTransparent"); shadow_bsdf.location = (0, -160)
+    shadow_bsdf = n("ShaderNodeBsdfTransparent"); shadow_bsdf.location = (80, -200)
     shadow_bsdf.label = "water shadow pass"
     lk(smap.outputs["Result"], shadow_bsdf.inputs["Color"])
 
     final_shader = _link_mix_shader(
-        nt, 300, 80, lp.outputs["Is Shadow Ray"],
-        glass.outputs["BSDF"], shadow_bsdf.outputs["BSDF"],
+        nt, 380, 80, lp.outputs["Is Shadow Ray"],
+        droplet_bsdf, shadow_bsdf.outputs["BSDF"],
         label="shadow ray pass")
 
-    out = n("ShaderNodeOutputMaterial"); out.location = (560, 80)
+    out = n("ShaderNodeOutputMaterial"); out.location = (640, 80)
     lk(final_shader, out.inputs["Surface"])
 
     mat["swf_version"] = DEW_VERSION
@@ -479,97 +590,125 @@ def ensure_dust_material():
     tcoord = n("ShaderNodeTexCoord"); tcoord.location = (-1200, 0)
 
     col_noise = n("ShaderNodeTexNoise"); col_noise.location = (-950, 260)
-    col_noise.inputs["Scale"].default_value = 45.0
-    col_noise.inputs["Detail"].default_value = 6.0
+    col_noise.inputs["Scale"].default_value = 28.0
+    col_noise.inputs["Detail"].default_value = 5.0
     col_noise.inputs["Roughness"].default_value = 0.70
     lk(tcoord.outputs["Object"], col_noise.inputs["Vector"])
 
-    col_mix = n("ShaderNodeMix"); col_mix.location = (-680, 260)
-    col_mix.data_type = 'RGBA'
-    col_mix.clamp_factor = True
-    col_mix.clamp_result = True
-    cm_fac, cm_a, cm_b, cm_res = _mix_io(col_mix)
-    cm_a.default_value = (0.26, 0.24, 0.21, 1.0)
-    cm_b.default_value = (0.48, 0.45, 0.40, 1.0)
-    lk(_first_output(col_noise, "Factor", "Fac"), cm_fac)
+    # Mottled powdery dusty-floss palette (zero glossy glitter, tempered bright)
+    col_ramp = n("ShaderNodeValToRGB"); col_ramp.location = (-680, 260)
+    col_ramp.label = "mottled dusty floss"
+    dcr = col_ramp.color_ramp
+    dcr.elements[0].position = 0.0
+    dcr.elements[0].color = (0.35, 0.32, 0.28, 1.0)
+    dmid = dcr.elements.new(0.5)
+    dmid.color = (0.50, 0.47, 0.42, 1.0)
+    dcr.elements[-1].position = 1.0
+    dcr.elements[-1].color = (0.62, 0.59, 0.54, 1.0)
+    lk(_first_output(col_noise, "Factor", "Fac"),
+       _first_input(col_ramp, "Fac", "Factor"))
 
     fiber_noise = n("ShaderNodeTexNoise"); fiber_noise.location = (-950, -180)
-    fiber_noise.inputs["Scale"].default_value = 200.0
-    fiber_noise.inputs["Detail"].default_value = 8.0
+    fiber_noise.inputs["Scale"].default_value = 180.0
+    fiber_noise.inputs["Detail"].default_value = 6.0
     fiber_noise.inputs["Roughness"].default_value = 0.75
     lk(tcoord.outputs["Object"], fiber_noise.inputs["Vector"])
 
     bump = n("ShaderNodeBump"); bump.location = (-680, -180)
-    bump.inputs["Strength"].default_value = 0.18
+    bump.inputs["Strength"].default_value = 0.16
     bump.inputs["Distance"].default_value = 0.002
     lk(_first_output(fiber_noise, "Factor", "Fac"), bump.inputs["Height"])
 
+    # Branch 1 (swf_grit == 0): matte tangent-draped cotton floss
     pr = n("ShaderNodeBsdfPrincipled"); pr.location = (-360, 180)
-    pr.label = "fibrous lint"
-    lk(cm_res, pr.inputs["Base Color"])
-    pr.inputs["Roughness"].default_value = 0.96
-    _set_input(pr, 0.04, "Specular IOR Level", "Specular")
-    _set_input(pr, 0.90, "Sheen Weight", "Sheen")
+    pr.label = "matte cotton floss"
+    lk(col_ramp.outputs["Color"], pr.inputs["Base Color"])
+    pr.inputs["Roughness"].default_value = 0.98
+    _set_input(pr, 0.0, "Specular IOR Level", "Specular")
+    _set_input(pr, 0.92, "Sheen Weight", "Sheen")
     _set_input(pr, 0.85, "Sheen Roughness")
-    _set_input(pr, (0.62, 0.59, 0.54, 1.0), "Sheen Tint")
+    _set_input(pr, (0.64, 0.61, 0.56, 1.0), "Sheen Tint")
     lk(bump.outputs["Normal"], pr.inputs["Normal"])
 
     trans = n("ShaderNodeBsdfTranslucent"); trans.location = (-360, -240)
-    trans.label = "backlit lint"
-    trans.inputs["Color"].default_value = (0.46, 0.43, 0.38, 1.0)
+    trans.label = "smoky backlit floss"
+    lk(col_ramp.outputs["Color"], trans.inputs["Color"])
     lk(bump.outputs["Normal"], trans.inputs["Normal"])
 
-    body = _link_mix_shader(
-        nt, -40, 40, 0.38,
+    lint_body = _link_mix_shader(
+        nt, -40, 40, 0.28,
         pr.outputs["BSDF"], trans.outputs["BSDF"],
-        label="lint body")
+        label="matte floss body")
 
-    # Soft feathered silhouette edges for muted hazy attic lint
+    # Soft feathered matte lint opacity [0.42, 0.78]
     lw = n("ShaderNodeLayerWeight"); lw.location = (-680, 520)
-    lw.inputs["Blend"].default_value = 0.55
+    lw.inputs["Blend"].default_value = 0.45
 
     edge_map = n("ShaderNodeMapRange"); edge_map.location = (-440, 520)
     edge_map.clamp = True
     edge_map.inputs["From Min"].default_value = 0.0
     edge_map.inputs["From Max"].default_value = 1.0
-    edge_map.inputs["To Min"].default_value = 0.76
-    edge_map.inputs["To Max"].default_value = 0.14
+    edge_map.inputs["To Min"].default_value = 0.78
+    edge_map.inputs["To Max"].default_value = 0.42
     lk(lw.outputs["Facing"], edge_map.inputs["Value"])
 
-    fuzz_map = n("ShaderNodeMapRange"); fuzz_map.location = (-440, -440)
-    fuzz_map.clamp = True
-    fuzz_map.inputs["From Min"].default_value = 0.0
-    fuzz_map.inputs["From Max"].default_value = 1.0
-    fuzz_map.inputs["To Min"].default_value = 0.55
-    fuzz_map.inputs["To Max"].default_value = 1.0
-    lk(_first_output(fiber_noise, "Factor", "Fac"), fuzz_map.inputs["Value"])
+    lint_op = _clamp_val(
+        nt, 40, 440, edge_map.outputs["Result"],
+        0.42, 0.78, label="matte lint opacity")
 
-    edge_op = _clamp_val(
-        nt, -120, 420,
-        _math(nt, -240, 420, 'MULTIPLY',
-              edge_map.outputs["Result"], fuzz_map.outputs["Result"]),
-        0.14, 0.76, label="floccule opacity")
-
-    transp = n("ShaderNodeBsdfTransparent"); transp.location = (-40, 260)
+    transp = n("ShaderNodeBsdfTransparent"); transp.location = (-40, 180)
     transp.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
 
+    lint_visible = _link_mix_shader(
+        nt, 240, 180, lint_op,
+        transp.outputs["BSDF"], lint_body,
+        label="matte lint opacity mix")
+
+    # Branch 2 (swf_grit == 1): dark matte crumpled micro-flakes
+    grit_mix = n("ShaderNodeMix"); grit_mix.location = (-680, -640)
+    grit_mix.data_type = 'RGBA'
+    grit_mix.clamp_factor = True
+    grit_mix.clamp_result = True
+    grit_mix.label = "micro-flake color"
+    gm_fac, gm_a, gm_b, gm_res = _mix_io(grit_mix)
+    gm_a.default_value = (0.16, 0.13, 0.10, 1.0)
+    gm_b.default_value = (0.28, 0.23, 0.18, 1.0)
+    lk(_first_output(col_noise, "Factor", "Fac"), gm_fac)
+
+    grit_pr = n("ShaderNodeBsdfPrincipled"); grit_pr.location = (-360, -640)
+    grit_pr.label = "matte micro-flake"
+    lk(gm_res, grit_pr.inputs["Base Color"])
+    grit_pr.inputs["Roughness"].default_value = 0.99
+    _set_input(grit_pr, 0.0, "Specular IOR Level", "Specular")
+    lk(bump.outputs["Normal"], grit_pr.inputs["Normal"])
+
+    grit_visible = _link_mix_shader(
+        nt, 240, -500, 0.90,
+        transp.outputs["BSDF"], grit_pr.outputs["BSDF"],
+        label="micro-flake opacity")
+
+    grit_attr = n("ShaderNodeAttribute"); grit_attr.location = (200, -140)
+    grit_attr.attribute_name = "swf_grit"
+    grit_attr.attribute_type = 'GEOMETRY'
+    grit_attr.label = "grit mask"
+
     visible = _link_mix_shader(
-        nt, 240, 140, edge_op,
-        transp.outputs["BSDF"], body,
-        label="feathered edge")
+        nt, 480, 140, _first_output(grit_attr, "Factor", "Fac"),
+        lint_visible, grit_visible,
+        label="lint -> grit splinter")
 
     # Soft shadow ray transmission
-    lp = n("ShaderNodeLightPath"); lp.location = (240, 440)
-    shadow_bsdf = n("ShaderNodeBsdfTransparent"); shadow_bsdf.location = (240, -120)
+    lp = n("ShaderNodeLightPath"); lp.location = (520, 460)
+    shadow_bsdf = n("ShaderNodeBsdfTransparent"); shadow_bsdf.location = (520, -140)
     shadow_bsdf.label = "soft dust shadow"
-    shadow_bsdf.inputs["Color"].default_value = (0.76, 0.76, 0.76, 1.0)
+    shadow_bsdf.inputs["Color"].default_value = (0.82, 0.82, 0.82, 1.0)
 
     final_shader = _link_mix_shader(
-        nt, 520, 140, lp.outputs["Is Shadow Ray"],
+        nt, 760, 180, lp.outputs["Is Shadow Ray"],
         visible, shadow_bsdf.outputs["BSDF"],
         label="shadow ray pass")
 
-    out = n("ShaderNodeOutputMaterial"); out.location = (780, 140)
+    out = n("ShaderNodeOutputMaterial"); out.location = (1000, 180)
     lk(final_shader, out.inputs["Surface"])
 
     mat["swf_version"] = DUST_VERSION
@@ -592,16 +731,34 @@ def ensure_glue_material():
     nt = mat.node_tree
     n, lk = nt.nodes.new, nt.links.new
 
-    glass = n("ShaderNodeBsdfGlass"); glass.location = (0, 180)
+    glass = n("ShaderNodeBsdfGlass"); glass.location = (-120, 220)
     glass.label = "glycoprotein crystal pearl"
-    glass.inputs["Color"].default_value = (0.99, 0.995, 1.0, 1.0)
-    glass.inputs["IOR"].default_value = 1.40
-    glass.inputs["Roughness"].default_value = 0.015
+    glass.inputs["Color"].default_value = (0.985, 0.992, 1.0, 1.0)
+    glass.inputs["IOR"].default_value = 1.38
+    glass.inputs["Roughness"].default_value = 0.006
 
-    # Transparent shadow pass so micro-pearls never cast opaque black dots
-    lp = n("ShaderNodeLightPath"); lp.location = (0, 500)
-    fres = n("ShaderNodeFresnel"); fres.location = (-460, -240)
-    fres.inputs["IOR"].default_value = 1.40
+    # Transparent shadow pass + tight grazing-only backlit TIR rim crescent
+    lp = n("ShaderNodeLightPath"); lp.location = (120, 520)
+    fres = n("ShaderNodeFresnel"); fres.location = (-560, -240)
+    fres.inputs["IOR"].default_value = 1.38
+
+    tir_map = n("ShaderNodeMapRange"); tir_map.location = (-320, 40)
+    tir_map.clamp = True
+    tir_map.label = "Fresnel TIR sparkle"
+    tir_map.inputs["From Min"].default_value = 0.0
+    tir_map.inputs["From Max"].default_value = 1.0
+    tir_map.inputs["To Min"].default_value = 0.03
+    tir_map.inputs["To Max"].default_value = 0.14
+    lk(_first_output(fres, "Factor", "Fac"), tir_map.inputs["Value"])
+
+    tir_trans = n("ShaderNodeBsdfTranslucent"); tir_trans.location = (-120, 20)
+    tir_trans.label = "TIR forward sparkle"
+    tir_trans.inputs["Color"].default_value = (0.94, 0.96, 0.98, 1.0)
+
+    pearl_bsdf = _link_mix_shader(
+        nt, 120, 160, tir_map.outputs["Result"],
+        glass.outputs["BSDF"], tir_trans.outputs["BSDF"],
+        label="crystal pearl + TIR sparkle")
 
     smap = n("ShaderNodeMapRange"); smap.location = (-230, -240)
     smap.clamp = True
@@ -611,16 +768,16 @@ def ensure_glue_material():
     smap.inputs["To Max"].default_value = 0.78
     lk(_first_output(fres, "Factor", "Fac"), smap.inputs["Value"])
 
-    shadow_bsdf = n("ShaderNodeBsdfTransparent"); shadow_bsdf.location = (0, -240)
+    shadow_bsdf = n("ShaderNodeBsdfTransparent"); shadow_bsdf.location = (80, -240)
     shadow_bsdf.label = "glue shadow pass"
     lk(smap.outputs["Result"], shadow_bsdf.inputs["Color"])
 
     final_shader = _link_mix_shader(
-        nt, 320, 120, lp.outputs["Is Shadow Ray"],
-        glass.outputs["BSDF"], shadow_bsdf.outputs["BSDF"],
+        nt, 380, 120, lp.outputs["Is Shadow Ray"],
+        pearl_bsdf, shadow_bsdf.outputs["BSDF"],
         label="shadow ray pass")
 
-    out = n("ShaderNodeOutputMaterial"); out.location = (580, 120)
+    out = n("ShaderNodeOutputMaterial"); out.location = (640, 120)
     lk(final_shader, out.inputs["Surface"])
 
     mat["swf_version"] = GLUE_VERSION

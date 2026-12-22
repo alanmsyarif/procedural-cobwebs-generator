@@ -1026,10 +1026,37 @@ def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
                 chain.extend(branch)
         spans.append(chain)
 
+    # Gently bias span cuts toward contiguous lower-hammock tear zones when
+    # pos is provided so severed threads drop together as coherent frayed
+    # curtains rather than isolated random confetti.
+    tear_centers = []
+    tear_rad = 0.35
+    if pos is not None and len(spans):
+        elig_mids = []
+        for chain in spans:
+            if len(chain) < 4:
+                continue
+            mid_e = chain[len(chain) // 2]
+            mp = 0.5 * (pos[edges[mid_e, 0]] + pos[edges[mid_e, 1]])
+            elig_mids.append(mp)
+        if elig_mids:
+            em_arr = np.asarray(elig_mids, dtype=np.float64)
+            z_cut = float(np.percentile(em_arr[:, 2], 60))
+            low_mids = [m_p for m_p in elig_mids if float(m_p[2]) <= z_cut]
+            pool_m = low_mids if low_mids else elig_mids
+            diag_m = float(np.linalg.norm(
+                em_arr.max(axis=0) - em_arr.min(axis=0)
+            ))
+            tear_rad = max(diag_m * 0.22, 0.20)
+            n_zones = rnd.randint(1, min(3, len(pool_m)))
+            for _ in range(n_zones):
+                tear_centers.append(rnd.choice(pool_m))
+
     rem_deg = counts.copy()
     for chain in spans:
         if len(chain) < 4:
             continue
+        p_cut = deteriorate
         if pos is not None:
             c_len = sum(
                 float(np.linalg.norm(pos[edges[e, 1]] - pos[edges[e, 0]]))
@@ -1037,7 +1064,18 @@ def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
             )
             if c_len < 0.12:
                 continue
-        if rnd.random() < deteriorate:
+            if tear_centers:
+                mid_e = chain[len(chain) // 2]
+                mp = 0.5 * (pos[edges[mid_e, 0]] + pos[edges[mid_e, 1]])
+                zone_w = max(
+                    float(np.exp(
+                        -0.5 * float(np.sum((mp - tc) ** 2))
+                        / (tear_rad * tear_rad)
+                    ))
+                    for tc in tear_centers
+                )
+                p_cut = min(0.95, deteriorate * (0.45 + 1.15 * zone_w))
+        if rnd.random() < p_cut:
             # Identify outer junction endpoints of chain[0] and chain[-1]
             e0_a, e0_b = int(edges[chain[0], 0]), int(edges[chain[0], 1])
             e1_set = {int(edges[chain[1], 0]), int(edges[chain[1], 1])}
@@ -1179,7 +1217,7 @@ class NativeState:
         dust_load, _ = _read_f(A_DUST_LOAD, 'POINT', n, 0.0)
         dust_load = np.clip(dust_load, 0.0, 1.0)
         # Fuzzy dust floccules catch air currents more strongly
-        drag_scale = (drag_scale * (1.0 + 0.45 * dust_load)).astype(np.float32)
+        drag_scale = (drag_scale * (1.0 + 0.65 * dust_load)).astype(np.float32)
         self.use_xpbd = bool(has_xpbd and m > 0)
         self.has_pin_break = bool(has_pb and (pin_break > 0.0).any())
 
@@ -1220,7 +1258,7 @@ class NativeState:
 
         # Per-vertex inverse mass: physical half-edge mass L * r^2 for XPBD
         # (subdivision-invariant total strand mass) scaled by clustered dust
-        # weight (1 + 4.5 * dust_load, up to 5.5x heavier), with a 5x outlier
+        # weight (1 + 6.5 * dust_load, up to 7.5x heavier), with a 5x outlier
         # cap ONLY for ultra-light slivers (inv_m > 5 * median), leaving
         # heavy dust-loaded vertices uncapped. Unit mass for legacy webs.
         if self.use_xpbd:
@@ -1230,7 +1268,7 @@ class NativeState:
             mass = np.zeros(n, np.float64)
             np.add.at(mass, edges[:, 0], hm)
             np.add.at(mass, edges[:, 1], hm)
-            mass *= (1.0 + 4.5 * dust_load.astype(np.float64))
+            mass *= (1.0 + 6.5 * dust_load.astype(np.float64))
             inv_m = 1.0 / np.maximum(mass, 1e-5)
             pos_m = inv_m[mass > 1e-5]
             if len(pos_m):
