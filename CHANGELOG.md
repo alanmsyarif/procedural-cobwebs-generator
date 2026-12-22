@@ -1,5 +1,36 @@
 # Changelog
 
+## 4.5.0
+
+**Chaotic Cobweb biomechanics and physics.** Deepens `CHAOS` mode across
+topology, static equilibrium, silk constitutive mechanics, and low-Reynolds-number
+aerodynamics without changing Orb Web, Web Shot, or legacy `.blend` files.
+
+- **3-zone *Theridiidae* topology & spider edge-walking.** Crevice-biased
+  scaffolding draglines (Zone 0), valence-capped tangle fill where spiders walk
+  along landed threads before launching so >90% of interior junctions form
+  natural degree-3 Y-junctions (Zone 1), and vertical pre-tensioned **Gumfoot
+  Lines** with weak breakaway basal anchors (Zone 2).
+- **Force Density Method (FDM) form-finding.** Relaxes the coarse junction
+  graph into 3D tension equilibrium via pure-NumPy preconditioned Conjugate
+  Gradient before parabolic catenary subdivision, eliminating angular
+  straight-line splits and frame-1 collapse pop.
+- **Age / Weathering control.** Single axis spanning fresh taut house cobwebs
+  to aged dusty attic drapes.
+- **Edge-colored Gauss-Seidel Small-Steps XPBD solver.** Per-edge compliance,
+  mass weighting, nonlinear silk J-curve yield + plastic creep, longitudinal
+  viscoelastic hysteresis (snapped threads arrest without elastic ringing),
+  and sacrificial pin breakaway — all within the 8-image / 8-`vec4` GLSL
+  compute budget with OpenGL and Vulkan parity.
+- **Coherent 3D curl-noise wind & low-Re slender-body drag.** Replaces
+  uncorrelated per-vertex white-noise turbulence with an exact divergence-free
+  analytic 3D curl wind field and exponentially integrated 2:1 anisotropic
+  Stokes drag.
+- **Topology-aware deterioration & Strandify thickness coupling.** Deteriorate
+  severs whole non-frame spans into hanging drapes rather than random micro-edge
+  confetti, and Strandify (v13) scales tube thickness by structural class
+  (`swf_rad_scale`) so primary draglines match their simulated mass and drag.
+
 ## 4.4.0
 
 **Bake Web for Render.** The web sim can be stored in the .blend and played

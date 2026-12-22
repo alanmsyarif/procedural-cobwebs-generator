@@ -4,7 +4,7 @@
 # version in __init__.py. Blender caches imported modules, so copying new
 # files into the addons folder changes nothing until scripts are reloaded —
 # the panel showing an older build than the Add-ons list is how that shows.
-BUILD = "4.4.0 bake for render"
+BUILD = "4.5.0 chaotic web mechanics"
 
 #
 # NOTE: the `swf_` prefix on attributes and custom properties below is
@@ -50,6 +50,22 @@ A_SHOT    = "swf_shot_t"    # POINT float  — frame the flying tip reaches
                             #                this point (web shot reveal)
 A_EMIT    = "swf_emit"      # POINT bool   — muzzle anchor: rides the web
                             #                shot emitter object as it moves
+
+# Optional per-element silk mechanics attributes (written by Chaotic Cobweb;
+# absent on Orb / Web Shot / legacy .blend meshes, which fall back to uniform
+# defaults so existing scenes remain unchanged).
+A_SILK_CLASS   = "swf_silk_class"   # EDGE  int   — 0=frame, 1=tangle, 2=gumfoot
+A_COMPLIANCE   = "swf_compliance"   # EDGE  float — XPBD compliance per unit length (1/EA)
+A_TEAR_SCALE   = "swf_tear_scale"   # EDGE  float — excess-strain tear multiplier
+A_YIELD_STRAIN = "swf_yield_strain" # EDGE  float — plastic yield onset strain
+A_HYSTERESIS   = "swf_hysteresis"   # EDGE  float — longitudinal viscoelastic damping
+A_PIN_BREAK    = "swf_pin_break"    # POINT float — breakaway tension threshold (0=permanent)
+A_RAD_SCALE    = "swf_rad_scale"    # POINT float — structural thickness multiplier
+A_DRAG_SCALE   = "swf_drag_scale"   # POINT float — low-Re slender-body air drag scale
+
+SILK_FRAME   = 0
+SILK_TANGLE  = 1
+SILK_GUMFOOT = 2
 
 # Mesh-datablock custom property: name of the object a Web Shot was fired
 # from. The GPU solver looks it up to carry A_EMIT points along with it.

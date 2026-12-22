@@ -43,8 +43,12 @@ import numpy as np
 import bpy
 from mathutils import Vector
 
-from .constants import (A_PIN, A_SHOT, A_NOTEAR, A_GPU_POS, A_BROKEN,
-                        A_TENSION, A_EMIT, P_EMITTER, P_EMIT_AT)
+from .constants import (
+    A_PIN, A_SHOT, A_NOTEAR, A_GPU_POS, A_BROKEN, A_TENSION, A_EMIT,
+    P_EMITTER, P_EMIT_AT, A_SILK_CLASS, A_COMPLIANCE, A_TEAR_SCALE,
+    A_YIELD_STRAIN, A_HYSTERESIS, A_PIN_BREAK, A_RAD_SCALE, A_DRAG_SCALE,
+    SILK_FRAME,
+)
 
 _W = 1024
 _BROKEN_FLAG = False
@@ -93,10 +97,60 @@ def _clear_broken():
 _COMMON = """
 ivec2 texel(int i) { return ivec2(i % WIDTH, i / WIDTH); }
 
-float n1(vec3 p, float t, float seed) {
-    float s = sin(dot(p, vec3(12.9898, 78.233, 37.719)) + t * 2.1 + seed)
-              * 43758.5453;
-    return fract(s) * 2.0 - 1.0;
+/* Smooth 3D value noise (quintic Hermite) + divergence-free curl wind field.
+   Replaces uncorrelated per-vertex white-noise hash so gusts sweep across the
+   web as coherent travelling eddies. */
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+/* Exact analytic gradient of quintic-Hermite 3D value noise.
+   Taking the curl of 3 offset FBM gradients is 4x faster than 12-tap finite
+   differences and yields an exact divergence-free wind field. */
+vec3 vnoise3_grad(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec3 du = 30.0 * f * f * (f - 1.0) * (f - 1.0);
+    float a = hash31(i + vec3(0.0, 0.0, 0.0));
+    float b = hash31(i + vec3(1.0, 0.0, 0.0));
+    float c = hash31(i + vec3(0.0, 1.0, 0.0));
+    float d = hash31(i + vec3(1.0, 1.0, 0.0));
+    float e = hash31(i + vec3(0.0, 0.0, 1.0));
+    float fv = hash31(i + vec3(1.0, 0.0, 1.0));
+    float g = hash31(i + vec3(0.0, 1.0, 1.0));
+    float h = hash31(i + vec3(1.0, 1.0, 1.0));
+
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = e - a;
+    float k4 = a - b - c + d;
+    float k5 = a - c - e + g;
+    float k6 = a - b - e + fv;
+    float k7 = -a + b + c - d + e - fv - g + h;
+
+    return du * vec3(
+        k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+        k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+        k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y
+    );
+}
+
+vec3 fbm3_grad(vec3 p) {
+    return vnoise3_grad(p) * 0.65
+         + vnoise3_grad(p * 2.03 + vec3(13.7, 7.1, 19.3)) * (0.35 * 2.03);
+}
+
+vec3 curl_wind(vec3 p, float t) {
+    vec3 q = p * 0.85 + vec3(t * 0.35, t * 0.17, -t * 0.21);
+    vec3 o1 = vec3(31.41, 17.32, 53.19);
+    vec3 o2 = vec3(71.23, 43.87, 11.61);
+    vec3 gX = fbm3_grad(q);
+    vec3 gY = fbm3_grad(q + o1);
+    vec3 gZ = fbm3_grad(q + o2);
+    return vec3(gZ.y - gY.z, gX.z - gZ.x, gY.x - gX.y) * 0.75;
 }
 """
 
@@ -135,12 +189,261 @@ void main() {
        taut at its fire pose instead of having sagged for all the frames
        it spent waiting to be shot. */
     if (PV.w > p1.w) { imageStore(prevI, texel(i), vec4(P, PV.w)); return; }
+
     vec3 pv = PV.xyz;
-    vec3 vel = (P - pv) * p1.y;
-    vec3 nse = vec3(n1(P, p1.w, 0.0), n1(P, p1.w, 17.0), n1(P, p1.w, 39.0));
-    vec3 f = p2.xyz + p3.xyz + nse * p1.z;
+    vec3 gust = (p1.z > 0.0) ? curl_wind(P, p1.w) * p1.z : vec3(0.0);
+    vec3 u_air = p3.xyz + gust;
+
+    vec4 info = imageLoad(incOff, texel(i));
+    float drag_scale = info.w;
+
     imageStore(prevI, texel(i), vec4(P, PV.w));
-    imageStore(posA, texel(i), vec4(P + vel + f * p1.x, P4.w));
+
+    if (drag_scale > 0.0) {
+        /* Low-Reynolds-number anisotropic slender-body Stokes drag (Re << 1):
+           normal drag is 2x tangential drag, integrated exponentially for
+           unconditional stability even on ultra-fine gossamer filaments. */
+        int start = int(info.x);
+        int cnt = int(info.y);
+        vec3 d0 = vec3(0.0);
+        vec3 d1 = vec3(0.0);
+        int found = 0;
+        for (int k = 0; k < cnt && found < 2; k++) {
+            int e = int(imageLoad(incLst, texel(start + k)).x);
+            vec4 E = imageLoad(edges, texel(e));
+            if (E.w > 0.5) { continue; }
+            int ia = int(E.x); int ib = int(E.y);
+            int other = (ia == i) ? ib : ia;
+            vec3 O = imageLoad(posA, texel(other)).xyz;
+            vec3 d = O - P;
+            float l = length(d);
+            if (l > 1e-8) {
+                if (found == 0) { d0 = d / l; }
+                else { d1 = d / l; }
+                found += 1;
+            }
+        }
+        vec3 tang = vec3(0.0);
+        bool has_t = false;
+        if (found >= 2) {
+            vec3 tvec = d0 - d1;
+            float tl = length(tvec);
+            tang = (tl > 1e-4) ? (tvec / tl) : d0;
+            has_t = true;
+        } else if (found == 1) {
+            tang = d0;
+            has_t = true;
+        }
+        float dt = sqrt(max(p1.x, 1e-12));
+        vec3 v = (P - pv) / dt + p2.xyz * dt;
+        vec3 vrel = v - u_air;
+        vec3 vpar = has_t ? (tang * dot(vrel, tang)) : vec3(0.0);
+        vec3 vperp = vrel - vpar;
+        float kpar = drag_scale * 2.4;
+        float kperp = kpar * 2.0;
+        vec3 vnew = u_air + vpar * exp(-kpar * dt) + vperp * exp(-kperp * dt);
+        vnew *= p1.y;
+        imageStore(posA, texel(i), vec4(P + vnew * dt, P4.w));
+    } else {
+        /* Legacy Verlet path (Orb Web, Web Shot, saved .blend) */
+        vec3 vel = (P - pv) * p1.y;
+        vec3 f = p2.xyz + u_air;
+        imageStore(posA, texel(i), vec4(P + vel + f * p1.x, P4.w));
+    }
+}
+"""
+
+_ZERO_LAM = _COMMON + """
+void main() {
+    int e = int(gl_GlobalInvocationID.y) * WIDTH
+          + int(gl_GlobalInvocationID.x);
+    if (e >= M_EDGES) { return; }
+    imageStore(edgeLam, texel(e), vec4(0.0));
+}
+"""
+
+_SOLVE_COLOR = _COMMON + """
+void main() {
+    int k = int(gl_GlobalInvocationID.y) * WIDTH
+          + int(gl_GlobalInvocationID.x);
+    int c_off = int(p4.x);
+    int c_cnt = int(p4.y);
+    if (k >= c_cnt) { return; }
+    int e = int(imageLoad(colorIdx, texel(c_off + k)).x);
+    vec4 E = imageLoad(edges, texel(e));
+    if (E.w > 0.5) { return; }
+    int ia = int(E.x);
+    int ib = int(E.y);
+    vec4 PA = imageLoad(posA, texel(ia));
+    vec4 PB = imageLoad(posA, texel(ib));
+    vec4 PVA = imageLoad(prevI, texel(ia));
+    vec4 PVB = imageLoad(prevI, texel(ib));
+    if (PVA.w > p1.w || PVB.w > p1.w) { return; }
+
+    float wA = (PA.w > 0.5) ? 0.0 : imageLoad(incOff, texel(ia)).z;
+    float wB = (PB.w > 0.5) ? 0.0 : imageLoad(incOff, texel(ib)).z;
+    float wSum = wA + wB;
+    if (wSum < 1e-12) { return; }
+
+    vec3 d = PB.xyz - PA.xyz;
+    float len = length(d);
+    if (len < 1e-9) { return; }
+    float C = len - E.z;
+
+    vec4 mat = imageLoad(edgeMat, texel(e));
+    /* mat = (compliance_len, tear_mult, yield_strain, hysteresis) */
+    float stiff = clamp(p3.w - 1.0, 0.05, 2.0);
+    float alpha = mat.x / max(stiff, 0.1);
+
+    /* Nonlinear spider-silk J-curve (Cranford et al. 2012):
+       initial stiff linear -> soft yield plateau -> strain hardening */
+    float strain = max(C / max(E.z, 1e-6), 0.0);
+    float jmod = 1.0;
+    if (mat.z > 0.0 && strain > mat.z) {
+        float y1 = mat.z;
+        float y2 = y1 * 2.5;
+        if (strain < y2) {
+            float s = clamp((strain - y1) / max(y2 - y1, 1e-4), 0.0, 1.0);
+            jmod = mix(1.0, 4.0, sin(s * 3.14159265));
+        } else {
+            float s = clamp((strain - y2) / max(y1 * 1.5, 1e-4), 0.0, 1.0);
+            jmod = mix(1.0, 0.35, s);
+        }
+    }
+    float alpha_eff = alpha * jmod;
+
+    /* Longitudinal viscoelastic hysteresis: unloading softens restoring force
+       plus compliance-scaled Rayleigh axial damping (Macklin et al. 2016) */
+    vec3 n = d / len;
+    float dv_ax = dot((PB.xyz - PVB.xyz) - (PA.xyz - PVA.xyz), n);
+    float hyst = mat.w;
+    if (hyst > 0.0 && C > 0.0 && dv_ax < -2e-4 * E.z) {
+        alpha_eff /= max(1.0 - 0.65 * hyst, 0.15);
+    }
+    float a_tilde = alpha_eff / max(p1.x, 1e-12);
+    float dt_s = sqrt(max(p1.x, 1e-12));
+    /* Dimensionless Rayleigh damping gamma = alpha * beta / dt (Macklin 2016) */
+    float gamma = clamp((alpha_eff / dt_s) * hyst * 8.0, 0.0, 0.45);
+
+    float lam = imageLoad(edgeLam, texel(e)).x;
+    float num = -C - a_tilde * lam - gamma * dv_ax;
+    float den = (1.0 + gamma) * wSum + a_tilde;
+    float dlam = num / max(den, 1e-12);
+
+    float lam_new = lam + dlam;
+    if (p6.x <= 0.5) {
+        /* unilateral silk: pull only (lam <= 0), never push */
+        lam_new = min(lam_new, 0.0);
+    }
+    float dlam_app = lam_new - lam;
+    imageStore(edgeLam, texel(e), vec4(lam_new, dlam_app, 0.0, 0.0));
+
+    /* Conflict-free Gauss-Seidel in-place update (full omega = 1.0) */
+    vec3 corr = n * (-dlam_app);
+    if (wA > 0.0) {
+        imageStore(posA, texel(ia), vec4(PA.xyz + corr * wA, PA.w));
+    }
+    if (wB > 0.0) {
+        imageStore(posA, texel(ib), vec4(PB.xyz - corr * wB, PB.w));
+    }
+}
+"""
+
+_COLLIDE = _COMMON + _SDF_FUNCS + """
+void main() {
+    int i = int(gl_GlobalInvocationID.y) * WIDTH
+          + int(gl_GlobalInvocationID.x);
+    if (i >= N_POINTS) { return; }
+    vec4 P4 = imageLoad(posA, texel(i));
+    if (P4.w > 0.5) { return; }
+    vec4 pv4 = imageLoad(prevI, texel(i));
+    if (pv4.w > p1.w) { return; }
+
+    vec3 P = P4.xyz;
+    float outw = P4.w;
+    float coff = p5.x;
+    bool hit = false;
+    vec3 target = P;
+    if (p6.y > 0.5) {
+        vec3 q = P - vec3(p7.w, p8.w, p2.w);
+        vec3 cc = (q - p7.xyz) * p8.xyz;
+        if (all(greaterThan(cc, vec3(1.0)))
+                && all(lessThan(cc, vec3(float(R_SDF) - 2.0)))) {
+            float d = sdf_tri(cc);
+            if (d < coff) {
+                float e = 1.0;
+                vec3 grad = vec3(
+                    sdf_tri(cc + vec3(e,0,0)) - sdf_tri(cc - vec3(e,0,0)),
+                    sdf_tri(cc + vec3(0,e,0)) - sdf_tri(cc - vec3(0,e,0)),
+                    sdf_tri(cc + vec3(0,0,e)) - sdf_tri(cc - vec3(0,0,e)));
+                vec3 gi = grad * p8.xyz;
+                vec3 n = (dot(gi, gi) > 0.0625) ? normalize(gi)
+                                                : vec3(0.0, 0.0, 1.0);
+                target = P + n * (coff - d);
+                hit = true;
+            }
+        }
+    } else if (p4.w > 0.0) {
+        vec3 c = p4.xyz;
+        vec3 d = P - c;
+        float len = length(d);
+        float rr = p4.w + coff;
+        if (len < rr) {
+            vec3 nrm = d / max(len, 1e-9);
+            target = c + nrm * rr;
+            hit = true;
+        }
+    }
+    if (hit) {
+        float adhere = 0.0;
+        if (p6.z > 0.0) {
+            float hr = fract(sin(float(i) * 12.9898 + 4.1) * 43758.5453);
+            if (hr < p6.z) { adhere = 1.0; }
+        }
+        float pb = mix(p5.y, 1.0, adhere);
+        imageStore(prevI, texel(i),
+                   vec4(pv4.xyz + (target - pv4.xyz) * pb, pv4.w));
+        outw = max(outw, adhere * p6.w);
+        imageStore(posA, texel(i), vec4(target, outw));
+    }
+}
+"""
+
+_BREAK_PINS = _COMMON + """
+void main() {
+    int i = int(gl_GlobalInvocationID.y) * WIDTH
+          + int(gl_GlobalInvocationID.x);
+    if (i >= N_POINTS) { return; }
+    if (p5.w <= 0.5) { return; }
+    vec4 P4 = imageLoad(posA, texel(i));
+    if (P4.w < 0.5) { return; }
+    float thresh = imageLoad(pinBreak, texel(i)).x;
+    if (thresh <= 0.0) { return; }
+
+    vec4 info = imageLoad(incOff, texel(i));
+    int start = int(info.x);
+    int cnt = int(info.y);
+    vec3 P = P4.xyz;
+    vec3 net_pull = vec3(0.0);
+    for (int k = 0; k < cnt; k++) {
+        int e = int(imageLoad(incLst, texel(start + k)).x);
+        vec4 E = imageLoad(edges, texel(e));
+        if (E.w > 0.5) { continue; }
+        int ia = int(E.x); int ib = int(E.y);
+        int other = (ia == i) ? ib : ia;
+        vec3 O = imageLoad(posA, texel(other)).xyz;
+        vec3 d = O - P;
+        float len = length(d);
+        if (len > 1e-8) {
+            float strain = max((len - E.z) / max(E.z, 1e-6), 0.0);
+            vec4 mat = imageLoad(edgeMat, texel(e));
+            float k_rel = 1.0 / (1.0 + (mat.x / max(E.z, 1e-6)) * 4000.0);
+            net_pull += (d / len) * (strain * k_rel);
+        }
+    }
+    if (length(net_pull) > thresh) {
+        imageStore(posA, texel(i), vec4(P, 0.0));
+    }
 }
 """
 
@@ -328,8 +631,21 @@ void main() {
     vec3 A = imageLoad(posA, texel(int(E.x))).xyz;
     vec3 B = imageLoad(posA, texel(int(E.y))).xyz;
     float len = length(B - A);
-    if (p5.w > 0.5 && len > E.z * p5.z) {
+    vec4 mat = imageLoad(edgeMat, texel(e));
+    float tlim = 1.0 + max(p5.z - 1.0, 0.01) * max(mat.y, 0.05);
+    if (p5.w > 0.5 && len > E.z * tlim) {
         imageStore(edges, texel(e), vec4(E.xyz, 1.0));
+        return;
+    }
+    /* Spider-silk plastic yield creep: stretched past yield_strain, rest
+       length elongates slightly to absorb energy permanently instead of
+       snapping back like a rubber band. */
+    if (mat.z > 0.0) {
+        float strain = len / max(E.z, 1e-6) - 1.0;
+        if (strain > mat.z) {
+            float new_rest = min(len, E.z + (strain - mat.z) * E.z * 0.035);
+            imageStore(edges, texel(e), vec4(E.xy, new_rest, E.w));
+        }
     }
 }
 """
@@ -350,8 +666,10 @@ void main() {
         int ia = int(E.x); int ib = int(E.y);
         int other = (ia == i) ? ib : ia;
         vec3 O = imageLoad(posA, texel(other)).xyz;
+        vec4 mat = imageLoad(edgeMat, texel(e));
+        float tlim = 1.0 + max(p5.z - 1.0, 0.01) * max(mat.y, 0.05);
         float ratio = length(O - P) / max(E.z, 1e-8);
-        float t = (ratio - 1.0) / max(p5.z - 1.0, 0.01);
+        float t = (ratio - 1.0) / max(tlim - 1.0, 0.01);
         tmax = max(tmax, clamp(t, 0.0, 1.0));
     }
     imageStore(tens, texel(i), vec4(tmax, 0.0, 0.0, 0.0));
@@ -624,6 +942,101 @@ def _bake_sdf(gpu, web_obj, colliders, res):
 #  Simulation state
 # ---------------------------------------------------------------------------
 
+def _color_edges(edges, n):
+    """Greedy conflict-free edge coloring for parallel Gauss-Seidel XPBD.
+    No two edges of the same color share a vertex, so each color pass updates
+    both endpoints in-place with full omega=1.0 and zero write races.
+    Returns (flat_edge_indices_float32, [(offset, count), ...])."""
+    m = len(edges)
+    if m == 0:
+        return np.zeros(1, np.float32), []
+    used = [set() for _ in range(n)]
+    buckets = []
+    for e in range(m):
+        a, b = int(edges[e, 0]), int(edges[e, 1])
+        c = 0
+        while c in used[a] or c in used[b]:
+            c += 1
+        used[a].add(c)
+        used[b].add(c)
+        if c == len(buckets):
+            buckets.append([])
+        buckets[c].append(e)
+    flat = np.empty(m, np.float32)
+    ranges = []
+    off = 0
+    for bkt in buckets:
+        cnt = len(bkt)
+        flat[off:off + cnt] = bkt
+        ranges.append((off, cnt))
+        off += cnt
+    return flat, ranges
+
+
+def _deteriorate_cobweb(edges, counts, silk_cls, pin, pin_break, deteriorate,
+                        seed):
+    """Topology-aware cobweb deterioration: instead of deleting random
+    isolated micro-edges (which turns strands into floating confetti), group
+    contiguous degree-2 non-frame spans and cut one midpoint edge per chosen
+    span, plus release a fraction of weak secondary/gumfoot pins so intact
+    severed filaments drape naturally during pre-warm."""
+    m = len(edges)
+    broken = np.zeros(m, np.float32)
+    pin_out = pin.copy()
+    if deteriorate <= 0.0 or m == 0:
+        return broken, pin_out
+
+    rnd = random.Random(seed)
+    n = len(counts)
+    adj = [[] for _ in range(n)]
+    for e in range(m):
+        ia, ib = int(edges[e, 0]), int(edges[e, 1])
+        adj[ia].append((e, ib))
+        adj[ib].append((e, ia))
+
+    visited = np.zeros(m, np.bool_)
+    spans = []
+    for e0 in range(m):
+        if visited[e0] or silk_cls[e0] == SILK_FRAME:
+            continue
+        # Walk both directions along degree-2 interior chains of same class
+        cls0 = silk_cls[e0]
+        chain = [e0]
+        visited[e0] = True
+        for side in (0, 1):
+            cur_v = int(edges[e0, side])
+            cur_e = e0
+            branch = []
+            while counts[cur_v] == 2 and pin_out[cur_v] < 0.5:
+                nxt = [p for p in adj[cur_v] if p[0] != cur_e]
+                if not nxt:
+                    break
+                ne, nv = nxt[0]
+                if visited[ne] or silk_cls[ne] != cls0:
+                    break
+                visited[ne] = True
+                branch.append(ne)
+                cur_e, cur_v = ne, nv
+            if side == 0:
+                chain = list(reversed(branch)) + chain
+            else:
+                chain.extend(branch)
+        spans.append(chain)
+
+    for chain in spans:
+        if rnd.random() < deteriorate:
+            mid = chain[len(chain) // 2]
+            broken[mid] = 1.0
+
+    # Release a fraction of weak/breakable secondary pins into hanging drapes
+    for i in range(n):
+        if pin_out[i] > 0.5 and pin_break[i] > 0.0:
+            if rnd.random() < deteriorate * 0.45:
+                pin_out[i] = 0.0
+
+    return broken, pin_out
+
+
 def apply_arrays(obj, pos, brk, tens):
     """Write position/broken/tension arrays into mesh attributes.
     Pure CPU — safe to call from render-thread frame handlers, where no
@@ -669,17 +1082,34 @@ class NativeState:
                                axis=1) * rest_slack(g.tension)
                 ).astype(np.float32)
 
-        broken = np.zeros(m, np.float32)
-        if g.deteriorate > 0.0 and m:
-            rnd = random.Random(g.seed)
-            broken[[e for e in range(m)
-                    if rnd.random() < g.deteriorate]] = 1.0
-        # -1 marks an edge the tear kernel must leave alone
-        a = me.attributes.get(A_NOTEAR)
-        if a is not None and a.domain == 'EDGE' and m:
-            nt = np.zeros(m, np.bool_)
-            a.data.foreach_get("value", nt)
-            broken[nt & (broken < 0.5)] = -1.0
+        # Optional per-element silk mechanics (Chaotic Cobweb). When absent
+        # (Orb Web, Web Shot, saved .blend), defaults keep legacy behaviour.
+        def _read_f(attr_name, domain, count, default_val):
+            at = me.attributes.get(attr_name)
+            if at is not None and at.domain == domain and count:
+                arr = np.empty(count, np.float32)
+                at.data.foreach_get("value", arr)
+                return arr, True
+            return np.full(count, default_val, np.float32), False
+
+        def _read_i(attr_name, domain, count, default_val):
+            at = me.attributes.get(attr_name)
+            if at is not None and at.domain == domain and count:
+                arr = np.empty(count, np.int32)
+                at.data.foreach_get("value", arr)
+                return arr, True
+            return np.full(count, default_val, np.int32), False
+
+        comp_per_len, has_xpbd = _read_f(A_COMPLIANCE, 'EDGE', m, 0.0)
+        tear_scale, _ = _read_f(A_TEAR_SCALE, 'EDGE', m, 1.0)
+        yield_strain, _ = _read_f(A_YIELD_STRAIN, 'EDGE', m, 0.0)
+        hysteresis, _ = _read_f(A_HYSTERESIS, 'EDGE', m, 0.0)
+        silk_cls, has_cls = _read_i(A_SILK_CLASS, 'EDGE', m, 0)
+        pin_break, has_pb = _read_f(A_PIN_BREAK, 'POINT', n, 0.0)
+        rad_scale, _ = _read_f(A_RAD_SCALE, 'POINT', n, 1.0)
+        drag_scale, _ = _read_f(A_DRAG_SCALE, 'POINT', n, 0.0)
+        self.use_xpbd = bool(has_xpbd and m > 0)
+        self.has_pin_break = bool(has_pb and (pin_break > 0.0).any())
 
         # incidence lists for the gather solve (topology is static)
         counts = np.zeros(n, np.int64)
@@ -693,7 +1123,62 @@ class NativeState:
             for v in (edges[e, 0], edges[e, 1]):
                 lst[cursor[v]] = e
                 cursor[v] += 1
-        inc_off = np.stack([starts, counts], 1).astype(np.float32)
+
+        # Deteriorate: topology-aware whole-span cuts for Chaotic Cobweb,
+        # legacy per-edge probability for Orb / Web Shot.
+        if g.deteriorate > 0.0 and m:
+            if has_cls:
+                broken, pin = _deteriorate_cobweb(
+                    edges, counts, silk_cls, pin, pin_break,
+                    g.deteriorate, g.seed)
+            else:
+                broken = np.zeros(m, np.float32)
+                rnd = random.Random(g.seed)
+                broken[[e for e in range(m)
+                        if rnd.random() < g.deteriorate]] = 1.0
+        else:
+            broken = np.zeros(m, np.float32)
+
+        # -1 marks an edge the tear kernel must leave alone
+        a = me.attributes.get(A_NOTEAR)
+        if a is not None and a.domain == 'EDGE' and m:
+            nt = np.zeros(m, np.bool_)
+            a.data.foreach_get("value", nt)
+            broken[nt & (broken < 0.5)] = -1.0
+
+        # Per-vertex inverse mass: physical half-edge mass L * r^2 for XPBD
+        # (subdivision-invariant total strand mass), with a gentle 5x outlier
+        # cap relative to median inv_mass so tiny junction ties never create
+        # extreme mass-ratio instabilities. Unit mass for legacy webs.
+        if self.use_xpbd:
+            el0 = np.linalg.norm(pos[edges[:, 0]] - pos[edges[:, 1]], axis=1)
+            er = 0.5 * (rad_scale[edges[:, 0]] + rad_scale[edges[:, 1]])
+            hm = 0.5 * el0 * (er * er)
+            mass = np.zeros(n, np.float64)
+            np.add.at(mass, edges[:, 0], hm)
+            np.add.at(mass, edges[:, 1], hm)
+            inv_m = 1.0 / np.maximum(mass, 1e-5)
+            pos_m = inv_m[mass > 1e-5]
+            if len(pos_m):
+                med_w = float(np.median(pos_m))
+                inv_m = np.minimum(inv_m, med_w * 5.0)
+            inv_mass = inv_m.astype(np.float32)
+            col_flat, self.color_ranges = _color_edges(edges, n)
+            self.color_idx = _tex(gpu, len(col_flat), 1, col_flat[:, None])
+        else:
+            inv_mass = np.ones(n, np.float32)
+            self.color_ranges = []
+            self.color_idx = None
+
+        inc_off = np.stack([starts, counts, inv_mass, drag_scale], 1).astype(
+            np.float32)
+
+        # Series-spring compliance per edge: alpha_e = (1/EA) * rest_len so
+        # subdividing a span keeps total axial compliance invariant.
+        comp_len = (comp_per_len * rest).astype(np.float32)
+        edge_mat = np.stack(
+            [comp_len, tear_scale, yield_strain, hysteresis], 1
+        ).astype(np.float32)
 
         # per-point birth time (Web Shot), in the same seconds the shaders
         # see as p1.w. Absent = -1e9: every point alive from the first step,
@@ -716,7 +1201,10 @@ class NativeState:
             1).astype(np.float32)
 
         self.edges = _tex(gpu, m, 4, edge4)
-        self.inc_off = _tex(gpu, n, 2, inc_off)
+        self.edge_mat = _tex(gpu, m, 4, edge_mat)
+        self.edge_lam = _tex(gpu, m, 2)
+        self.pin_break = _tex(gpu, n, 1, pin_break[:, None])
+        self.inc_off = _tex(gpu, n, 4, inc_off)
         self.inc_lst = _tex(gpu, len(lst), 1, lst[:, None])
         self.tens = _tex(gpu, n, 1)
 
@@ -738,7 +1226,7 @@ class NativeState:
                 if len(colliders) == 1:
                     self.sdf_track = colliders[0]
             else:
-                print("Arachne: SDF bake failed (no faces?) — "
+                print("Arachne: SDF bake failed (no faces?); "
                       "falling back to sphere collision.")
         # Points already pinned onto the collider's surface (a web shot's
         # impact anchors, or hand-pinned ones) are promoted to pin state 2,
@@ -772,7 +1260,7 @@ class NativeState:
         if name and a is not None and a.domain == 'POINT':
             self.emitter = bpy.data.objects.get(name)
             if self.emitter is None:
-                print("Arachne: emitter %r is gone (renamed or deleted) — "
+                print("Arachne: emitter %r is gone (renamed or deleted); "
                       "the shot's muzzle anchors stay where they fired."
                       % name)
         base4 = np.zeros((n, 4), np.float32)
@@ -820,15 +1308,49 @@ class NativeState:
 
         self.sh_int = mk(_INTEGRATE,
                          [('RGBA32F', pt, 'posA'),
-                          ('RGBA32F', pt, 'prevI')])
-        self.sh_solve = mk(_SOLVE,
-                           [('RGBA32F', pt, 'posIn'),
-                            ('RGBA32F', pt, 'posOut'),
-                            ('RGBA32F', pt, 'prevI'),
-                            ('RGBA32F', pt, 'edges'),
-                            ('RG32F', pt, 'incOff'),
-                            ('R32F', pt, 'incLst'),
-                            ('R32F', 'FLOAT_3D', 'sdf')])
+                          ('RGBA32F', pt, 'prevI'),
+                          ('RGBA32F', pt, 'edges'),
+                          ('RGBA32F', pt, 'incOff'),
+                          ('R32F', pt, 'incLst')])
+        if self.use_xpbd:
+            self.sh_zero_lam = mk(_ZERO_LAM,
+                                  [('RG32F', pt, 'edgeLam')])
+            self.sh_solve_color = mk(_SOLVE_COLOR,
+                                     [('RGBA32F', pt, 'posA'),
+                                      ('RGBA32F', pt, 'prevI'),
+                                      ('RGBA32F', pt, 'edges'),
+                                      ('RGBA32F', pt, 'edgeMat'),
+                                      ('RG32F', pt, 'edgeLam'),
+                                      ('RGBA32F', pt, 'incOff'),
+                                      ('R32F', pt, 'colorIdx')])
+            self.sh_collide = mk(_COLLIDE,
+                                 [('RGBA32F', pt, 'posA'),
+                                  ('RGBA32F', pt, 'prevI'),
+                                  ('R32F', 'FLOAT_3D', 'sdf')])
+            self.sh_solve = None
+        else:
+            self.sh_solve = mk(_SOLVE,
+                               [('RGBA32F', pt, 'posIn'),
+                                ('RGBA32F', pt, 'posOut'),
+                                ('RGBA32F', pt, 'prevI'),
+                                ('RGBA32F', pt, 'edges'),
+                                ('RGBA32F', pt, 'incOff'),
+                                ('R32F', pt, 'incLst'),
+                                ('R32F', 'FLOAT_3D', 'sdf')])
+            self.sh_zero_lam = None
+            self.sh_solve_color = None
+            self.sh_collide = None
+
+        self.sh_break_pins = (
+            mk(_BREAK_PINS,
+               [('RGBA32F', pt, 'posA'),
+                ('RGBA32F', pt, 'edges'),
+                ('RGBA32F', pt, 'edgeMat'),
+                ('RGBA32F', pt, 'incOff'),
+                ('R32F', pt, 'incLst'),
+                ('R32F', pt, 'pinBreak')])
+            if self.has_pin_break else None
+        )
         self.sh_follow = mk(_FOLLOW,
                             [('RGBA32F', pt, 'posA'),
                              ('RGBA32F', pt, 'prevI')])
@@ -838,11 +1360,13 @@ class NativeState:
                              ('RGBA32F', pt, 'base')])
         self.sh_tear = mk(_TEAR,
                           [('RGBA32F', pt, 'posA'),
-                           ('RGBA32F', pt, 'edges')])
+                           ('RGBA32F', pt, 'edges'),
+                           ('RGBA32F', pt, 'edgeMat')])
         self.sh_tens = mk(_TENSION,
                           [('RGBA32F', pt, 'posA'),
                            ('RGBA32F', pt, 'edges'),
-                           ('RG32F', pt, 'incOff'),
+                           ('RGBA32F', pt, 'edgeMat'),
+                           ('RGBA32F', pt, 'incOff'),
                            ('R32F', pt, 'incLst'),
                            ('R32F', pt, 'tens')])
 
@@ -992,34 +1516,116 @@ class NativeState:
         # substeps see them already in their new place
         self.carry(obj, stepping=True)
 
-        for _ in range(sub):
+        # Macklin et al. (SCA 2019) Small Steps for XPBD: redistribute the
+        # user's substeps * iterations budget into finer substeps with fewer
+        # Gauss-Seidel passes per substep for ~60x better convergence and
+        # discretization invariance at the same total GPU work.
+        if self.use_xpbd:
+            total = max(sub * max(g.iterations, 1), 1)
+            n_sub = max(sub, min(total // 2, 24))
+            n_it = max(total // n_sub, 1)
+            dt2_step = (dt / n_sub) ** 2
+            damp_step = g.damping ** (sub / float(n_sub))
+        else:
+            n_sub = sub
+            n_it = max(g.iterations, 1)
+            dt2_step = dt2
+            damp_step = g.damping
+
+        def push_step(sh, p4_override=None):
+            vals = {
+                "p1": (dt2_step, damp_step, g.turbulence, t_now),
+                "p2": (g_loc[0], g_loc[1], g_loc[2], sdf_delta[2]),
+                "p3": (w_loc[0], w_loc[1], w_loc[2], 1.0 + g.stiffness),
+                "p4": sphere if p4_override is None else p4_override,
+                "p5": (g.collision_offset, g.friction, g.tear_threshold,
+                       1.0 if g.enable_tearing else 0.0),
+                "p6": (1.0 if g.resist_compression else 0.0, sdf_on,
+                       g.stickiness, 2.0 if self.latch else 1.0),
+                "p7": (sdf_bmin[0], sdf_bmin[1], sdf_bmin[2], sdf_delta[0]),
+                "p8": (sdf_inv[0], sdf_inv[1], sdf_inv[2], sdf_delta[1]),
+            }
+            for name in self._pn[sh]:
+                sh.uniform_float(name, vals[name])
+
+        for s_idx in range(n_sub):
             sh = self.sh_int
             sh.bind()
             sh.image('posA', self.posA)
             sh.image('prevI', self.prev)
-            push(sh)
+            sh.image('edges', self.edges)
+            sh.image('incOff', self.inc_off)
+            sh.image('incLst', self.inc_lst)
+            push_step(sh)
             gpu.compute.dispatch(sh, gx, gy, 1)
 
-            src, dst = self.posA, self.posB
-            for _i in range(max(g.iterations, 1)):
-                sh = self.sh_solve
+            if self.use_xpbd:
+                sh = self.sh_zero_lam
                 sh.bind()
-                sh.image('posIn', src)
-                sh.image('posOut', dst)
+                sh.image('edgeLam', self.edge_lam)
+                gpu.compute.dispatch(sh, egx, egy, 1)
+
+                # Symmetric Gauss-Seidel: alternate color sweep direction every
+                # iteration to eliminate even/odd color bias along chains.
+                rev_ranges = list(reversed(self.color_ranges))
+                for i_idx in range(n_it):
+                    order = (self.color_ranges if ((s_idx + i_idx) & 1) == 0
+                             else rev_ranges)
+                    for c_off, c_cnt in order:
+                        cgx, cgy = self._groups(c_cnt)
+                        sh = self.sh_solve_color
+                        sh.bind()
+                        sh.image('posA', self.posA)
+                        sh.image('prevI', self.prev)
+                        sh.image('edges', self.edges)
+                        sh.image('edgeMat', self.edge_mat)
+                        sh.image('edgeLam', self.edge_lam)
+                        sh.image('incOff', self.inc_off)
+                        sh.image('colorIdx', self.color_idx)
+                        push_step(sh, (float(c_off), float(c_cnt), 0.0, 0.0))
+                        gpu.compute.dispatch(sh, cgx, cgy, 1)
+
+                sh = self.sh_collide
+                sh.bind()
+                sh.image('posA', self.posA)
                 sh.image('prevI', self.prev)
+                sh.image('sdf', sdf_tex)
+                push_step(sh)
+                gpu.compute.dispatch(sh, gx, gy, 1)
+            else:
+                src, dst = self.posA, self.posB
+                for _i in range(n_it):
+                    sh = self.sh_solve
+                    sh.bind()
+                    sh.image('posIn', src)
+                    sh.image('posOut', dst)
+                    sh.image('prevI', self.prev)
+                    sh.image('edges', self.edges)
+                    sh.image('incOff', self.inc_off)
+                    sh.image('incLst', self.inc_lst)
+                    sh.image('sdf', sdf_tex)
+                    push_step(sh)
+                    gpu.compute.dispatch(sh, gx, gy, 1)
+                    src, dst = dst, src
+                self.posA, self.posB = src, dst
+
+            if self.sh_break_pins is not None:
+                sh = self.sh_break_pins
+                sh.bind()
+                sh.image('posA', self.posA)
                 sh.image('edges', self.edges)
+                sh.image('edgeMat', self.edge_mat)
                 sh.image('incOff', self.inc_off)
                 sh.image('incLst', self.inc_lst)
-                sh.image('sdf', sdf_tex)
-                push(sh)
+                sh.image('pinBreak', self.pin_break)
+                push_step(sh)
                 gpu.compute.dispatch(sh, gx, gy, 1)
-                src, dst = dst, src
-            self.posA, self.posB = src, dst
 
         sh = self.sh_tear
         sh.bind()
         sh.image('posA', self.posA)
         sh.image('edges', self.edges)
+        sh.image('edgeMat', self.edge_mat)
         push(sh)
         gpu.compute.dispatch(sh, egx, egy, 1)
 
@@ -1027,6 +1633,7 @@ class NativeState:
         sh.bind()
         sh.image('posA', self.posA)
         sh.image('edges', self.edges)
+        sh.image('edgeMat', self.edge_mat)
         sh.image('incOff', self.inc_off)
         sh.image('incLst', self.inc_lst)
         sh.image('tens', self.tens)

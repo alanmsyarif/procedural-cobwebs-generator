@@ -27,14 +27,22 @@ vertices → **Pin / Unpin**.
 spacing, damage gaps, asymmetry, wavy radials, tangle threads.
 
 **Chaotic Cobweb** spider-spun 3D webbing anchored to your scene
-geometry (Pixar *Toy Story 4* construction). Select a corner, prop or room
-and simulated spiders spin between the surfaces.
+geometry, combining *Theridiidae* 3-zone architecture (stiff structural
+scaffolding, valence-capped Y-junction tangle fill, and weakly anchored
+vertical gumfoot trap lines) with Force Density static form-finding,
+nonlinear silk XPBD mechanics, and low-Reynolds-number airflow. Select a
+corner, prop or room and simulated spiders spin between the surfaces.
 
 - **Spread** 0 = dense local clumps, 1 = even coverage.
 - **Clumping** draws spiders to random attractors: dense knots, sparse
   spans between.
-- **Bridge Bias** 0 = webbing hugging each surface, 1 = long cables
-  strung between separate pieces.
+- **Bridge Bias** 0 = crevice-biased webbing hugging corners/surfaces,
+  1 = long cables strung between separate pieces.
+- **Gumfoot Lines** vertical pre-tensioned trap threads running down to
+  surfaces below with weak breakaway basal anchors that pop loose before
+  the frame tears.
+- **Age / Weathering** 0 = fresh taut house cobweb, 1 = aged dusty attic
+  drapes (softer compliance, heavier sag, weaker secondary anchors).
 
 **Web Shot** strands fired from an emitter over time. Each shot leaves at
 its own frame, flies at **Shot Speed**, sticks where it hits. A miss keeps

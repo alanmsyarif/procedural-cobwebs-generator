@@ -18,8 +18,8 @@ import bpy
 from bpy.types import Operator
 
 from .constants import (
-    GROUP_STRANDIFY, A_SHOT, A_DEW_HOME, A_DEW_SIZE, A_DEW_FALL, A_DEW_PREV,
-    A_DEW_RAND, A_DEW_NPOS, A_DEW_RESP, A_DEW_DET,
+    GROUP_STRANDIFY, A_SHOT, A_RAD_SCALE, A_DEW_HOME, A_DEW_SIZE, A_DEW_FALL,
+    A_DEW_PREV, A_DEW_RAND, A_DEW_NPOS, A_DEW_RESP, A_DEW_DET,
 )
 from .nodeutils import H, sock_in, minmax_sockets, set_modifier_input
 from .materials import (ensure_silk_material, ensure_dew_material,
@@ -136,8 +136,24 @@ def _build_group():
 
     tapered = h.ma('MULTIPLY', 250, -300, plus1.outputs["Value"],
                    taper.outputs["Value"])
+
+    # structural thickness coupling (Chaotic Cobweb): frame draglines read
+    # visibly thicker than fine interior tangle threads; absent on Orb Web,
+    # Web Shot and legacy meshes, where the >0.001 guard falls back to 1.0.
+    rad_attr = h.named('FLOAT', A_RAD_SCALE, 100, -480)
+    has_rad = h.cmp('FLOAT', 'GREATER_THAN', 250, -480,
+                    rad_attr.outputs["Attribute"], 0.001,
+                    label="has rad scale")
+    rad_sw = h.n("GeometryNodeSwitch", 380, -480,
+                 input_type='FLOAT', label="structural radius")
+    h.lk(has_rad.outputs["Result"], rad_sw.inputs["Switch"])
+    rad_sw.inputs["False"].default_value = 1.0
+    h.lk(rad_attr.outputs["Attribute"], rad_sw.inputs["True"])
+    scaled = h.ma('MULTIPLY', 380, -300, tapered.outputs["Value"],
+                  rad_sw.outputs["Output"], label="structural scale")
+
     # floor it — a zero/negative radius pinches or inverts the tube
-    rmin = h.ma('MAXIMUM', 400, -300, tapered.outputs["Value"], 0.05)
+    rmin = h.ma('MAXIMUM', 520, -300, scaled.outputs["Value"], 0.05)
 
     setrad = h.n("GeometryNodeSetCurveRadius", -550, 100)
     h.lk(cres.outputs["Geometry"], setrad.inputs["Curve"])
@@ -566,7 +582,7 @@ def _build_group():
     return nt
 
 
-STRANDIFY_VERSION = 12
+STRANDIFY_VERSION = 13
 
 
 def ensure_strandify_group():
@@ -580,8 +596,23 @@ def ensure_strandify_group():
     return nt
 
 
+def strandify_modifier(obj):
+    """Return the active Arachne Strandify modifier on obj, or None."""
+    if obj is None or obj.type != 'MESH':
+        return None
+    for m in obj.modifiers:
+        if (m.type == 'NODES' and m.node_group
+                and m.node_group.name.startswith(GROUP_STRANDIFY)):
+            return m
+    return None
+
+
 def apply_strandify(obj):
-    """Add the strandify modifier with silk/dew materials pre-assigned."""
+    """Add the strandify modifier with silk/dew materials pre-assigned.
+    Reuses an existing Strandify modifier instead of stacking duplicates."""
+    existing = strandify_modifier(obj)
+    if existing is not None:
+        return existing
     group = ensure_strandify_group()
     mod = obj.modifiers.new("Arachne Strandify", 'NODES')
     mod.node_group = group
@@ -590,7 +621,7 @@ def apply_strandify(obj):
                            ("Tension Material", ensure_tension_material()),
                            ("Synth Material", ensure_synth_material())):
         set_modifier_input(mod, group, sock_name, mat)
-    # a Web Shot mesh carries per-point arrival frames — switch the reveal
+    # a Web Shot mesh carries per-point arrival frames: switch the reveal
     # on for it so the strands fly instead of appearing all at once
     if obj.type == 'MESH' and obj.data.attributes.get(A_SHOT) is not None:
         set_modifier_input(mod, group, "Shot Reveal", True)
@@ -599,20 +630,19 @@ def apply_strandify(obj):
 
 class ARN_OT_bake_dew(Operator):
     """Bake the dew droplet simulation to disk so renders replay it
-    exactly (the render depsgraph can't reuse the viewport's live sim).
-    Stepping through the frames also fills the web solver's render
-    cache. Save the .blend first bakes are stored beside it"""
+    exactly (the render depsgraph cannot reuse the viewport's live sim).
+    Save the .blend file first because simulation bakes are stored beside it"""
     bl_idname = "arachne.bake_dew"
     bl_label = "Bake Dew for Render"
 
     @classmethod
     def poll(cls, context):
-        return context.object and context.object.type == 'MESH'
+        return strandify_modifier(context.object) is not None
 
     def execute(self, context):
         if not bpy.data.is_saved:
             self.report({'ERROR'},
-                        "Save the .blend file first, simulation bakes are "
+                        "Save the .blend file first; simulation bakes are "
                         "stored next to it.")
             return {'CANCELLED'}
         scene = context.scene
@@ -625,7 +655,7 @@ class ARN_OT_bake_dew(Operator):
         finally:
             scene.frame_set(frame)
         self.report({'INFO'},
-                    "Dew simulation baked, renders now replay it exactly.")
+                    "Dew simulation baked; renders now replay it exactly.")
         return {'FINISHED'}
 
 
@@ -637,7 +667,7 @@ class ARN_OT_free_dew_bake(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.object and context.object.type == 'MESH'
+        return strandify_modifier(context.object) is not None
 
     def execute(self, context):
         try:
@@ -659,11 +689,34 @@ class ARN_OT_add_strandify(Operator):
         return context.object and context.object.type == 'MESH'
 
     def execute(self, context):
-        apply_strandify(context.object)
+        obj = context.object
+        if strandify_modifier(obj) is not None:
+            self.report({'INFO'}, "Strandify modifier is already on this mesh.")
+            return {'FINISHED'}
+        apply_strandify(obj)
         return {'FINISHED'}
 
 
-classes = (ARN_OT_add_strandify, ARN_OT_bake_dew, ARN_OT_free_dew_bake)
+class ARN_OT_remove_strandify(Operator):
+    """Remove the Arachne Strandify modifier from the active object"""
+    bl_idname = "arachne.remove_strandify"
+    bl_label = "Remove Strandify"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return strandify_modifier(context.object) is not None
+
+    def execute(self, context):
+        obj = context.object
+        mod = strandify_modifier(obj)
+        if mod is not None:
+            obj.modifiers.remove(mod)
+        return {'FINISHED'}
+
+
+classes = (ARN_OT_add_strandify, ARN_OT_remove_strandify,
+           ARN_OT_bake_dew, ARN_OT_free_dew_bake)
 
 
 def _safe_register(cls):

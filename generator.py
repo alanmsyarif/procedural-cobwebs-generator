@@ -29,8 +29,12 @@ from bpy.props import (
 )
 from bpy.types import Operator, PropertyGroup
 
-from .constants import (A_PIN, A_SHOT, A_NOTEAR, A_EMIT, P_EMITTER,
-                        P_EMIT_AT)
+from .constants import (
+    A_PIN, A_SHOT, A_NOTEAR, A_EMIT, P_EMITTER, P_EMIT_AT,
+    A_SILK_CLASS, A_COMPLIANCE, A_TEAR_SCALE, A_YIELD_STRAIN,
+    A_HYSTERESIS, A_PIN_BREAK, A_RAD_SCALE, A_DRAG_SCALE,
+    SILK_FRAME, SILK_TANGLE, SILK_GUMFOOT,
+)
 
 
 # A property `update` callback runs in a restricted context where editing
@@ -117,8 +121,8 @@ class ARN_WebProps(PropertyGroup):
         name="Mode",
         items=[('ORB', "Orb Web", "Classic radial/spiral orb web"),
                ('CHAOS', "Chaotic Cobweb",
-                "Spider-spun corner cobweb anchored to selected meshes "
-                "(Pixar / Thomas Kole construction)"),
+                "Spider-spun 3D cobweb anchored to selected meshes with "
+                "tension-balanced junctions and breakaway gumfoot lines"),
                ('SHOT', "Web Shot",
                 "Strands fired from an emitter over time, sticking where "
                 "they hit the selected geometry")],
@@ -129,11 +133,13 @@ class ARN_WebProps(PropertyGroup):
                     "before spinning starts", update=_live_update)
     cobweb_spiders: IntProperty(
         name="Spiders", default=12, min=1, max=32,
-        description="Concurrent spinners (Pixar used 5-10)",
+        description="Concurrent spinners weaving through the web volume "
+                    "(higher spreads activity across more regions at once)",
         update=_live_update)
     cobweb_steps: IntProperty(
         name="Spin Steps", default=900, min=10, max=3000,
-        description="Total threads spun (Pixar used 50-1000)",
+        description="Total interior tangle threads spun between the initial "
+                    "scaffolding lines",
         update=_live_update)
     cobweb_spread: FloatProperty(
         name="Spread", default=0.9, min=0.0, max=1.0,
@@ -173,16 +179,28 @@ class ARN_WebProps(PropertyGroup):
         description="Sub-points per thread span (sag resolution for the "
                     "solver).",
         update=_live_update)
+    cobweb_gumfoot: FloatProperty(
+        name="Gumfoot Lines", default=0.35, min=0.0, max=1.0,
+        description="Vertical pre-tensioned trap threads running down to "
+                    "substrate surfaces with weak breakaway basal anchors "
+                    "(Theridiidae cobweb architecture)",
+        update=_live_update)
+    cobweb_age: FloatProperty(
+        name="Age / Weathering", default=0.25, min=0.0, max=1.0,
+        description="0 = fresh taut house cobweb, 1 = aged dusty attic "
+                    "cobweb (heavier drapes, softer compliance, weaker "
+                    "secondary anchors)",
+        update=_live_update)
     # ---- web shot ---------------------------------------------------------
     shot_emitter: PointerProperty(
         name="Emitter", type=bpy.types.Object,
         description="Object the strands are fired from (a hand bone's "
                     "empty, for instance). Animate it and every volley is "
-                    "read at the frame it goes off — location and aim "
-                    "direction both — so a moving emitter leaves each "
-                    "strand anchored where it fired. Keyframes, parenting "
-                    "to a rig or a bone, constraints and drivers all "
-                    "count. Unset = 3D cursor",
+                    "read at the frame it goes off (both location and aim "
+                    "direction), so a moving emitter leaves each strand "
+                    "anchored where it fired. Keyframes, parenting to a rig "
+                    "or bone, constraints and drivers all count. Unset = 3D "
+                    "cursor",
         update=_live_update)
     shot_aim: PointerProperty(
         name="Aim Target", type=bpy.types.Object,
@@ -222,7 +240,7 @@ class ARN_WebProps(PropertyGroup):
                     "burst fires at once)", update=_live_update)
     shot_speed: FloatProperty(
         name="Shot Speed", default=60.0, min=0.5, max=2000.0,
-        description="Travel speed of the flying tip in metres per second "
+        description="Travel speed of the flying tip in metres per second: "
                     "sets how many frames a strand takes to reach its "
                     "impact point", update=_live_update)
     shot_range: FloatProperty(
@@ -239,20 +257,21 @@ class ARN_WebProps(PropertyGroup):
         update=_live_update)
     shot_whip: FloatProperty(
         name="Whip", default=0.0, min=0.0, max=2.0,
-        description="Sideways wander the strand carries in flight 0 = "
+        description="Sideways wander the strand carries in flight: 0 = "
                     "dead straight lines, high = lashing arcs. Several "
                     "waves per strand, so no two bend alike",
         update=_live_update)
     shot_clot: FloatProperty(
         name="Clot", default=0.5, min=0.0, max=0.95,
-        description="How far the burst travels as a single clot of web "
-                    , update=_live_update)
+        description="Fraction of the flight the burst travels bound together "
+                    "as a single twisted cord before fanning out",
+        update=_live_update)
     shot_clot_size: FloatProperty(
         name="Clot Thickness", default=0.005, min=0.001, max=2.0,
         subtype='DISTANCE',
-        description="Radius of the travelling clot. Keep it small a thin "
+        description="Radius of the travelling clot. Keep it small so a thin "
                     "cord reads as one rope, and the threads binding the "
-                    "fibres together stay invisible inside it",
+                    "fibres together stay hidden inside it",
         update=_live_update)
     shot_clot_twist: FloatProperty(
         name="Clot Twist", default=4.0, min=0.0, max=12.0,
@@ -262,19 +281,15 @@ class ARN_WebProps(PropertyGroup):
     shot_clot_smooth: IntProperty(
         name="Clot Smooth", default=1, min=1, max=8,
         description="Points per braid span in the travelling clot. The "
-                    "braid is eight points per turn of Clot Twist, which "
-                    "reads as a zigzag; this cuts each of those spans "
-                    "finer. Same idea as Strandify's Smooth Segments, but "
-                    "real geometry the GPU solver simulates it, and the "
-                    "extra points sit on the true helix rather than on an "
-                    "interpolation of the coarse one. Costs vertices: 8x "
-                    "here is 8x the clot's point count on every shot",
+                    "braid uses eight points per turn of Clot Twist; raising "
+                    "this subdivides each span along the true helix so the "
+                    "GPU solver simulates smoother turns (multiplies clot "
+                    "vertex count)",
         update=_live_update)
     # panel-only: no update hook, folding a section rebuilds nothing
     shot_advanced: BoolProperty(
         name="Advanced", default=False,
-        description="Flight shaping and impact splat the dials you set "
-                    "once for a look and leave alone")
+        description="Flight shaping and impact splat settings")
     shot_arc: FloatProperty(
         name="Arc", default=0.0, min=-2.0, max=2.0,
         description="Lob: the strand rides up over the straight line and "
@@ -301,10 +316,8 @@ class ARN_WebProps(PropertyGroup):
     shot_tangle: IntProperty(
         name="Cross Threads", default=200, min=0, max=4000, soft_max=400,
         description="Extra strands strung between shots already fired, "
-                    "webbing the burst together. Each one costs Detail "
-                    "vertices before Strandify, then Profile Resolution "
-                    "again on top the densest single thing in the web, so "
-                    "the slider stops at 400 and higher values are typed",
+                    "webbing the burst together. Slider stops at 400 to keep "
+                    "vertex counts manageable; type higher values if needed",
         update=_live_update)
 
     radials: IntProperty(
@@ -344,13 +357,10 @@ class ARN_WebProps(PropertyGroup):
     detail: IntProperty(
         name="Detail", default=2, min=1, max=12, soft_max=5,
         description="Sub-points per thread span (sag resolution for the "
-                    "solver and the scallops). Web Shot spends it per unit "
-                    "of flight, so long shots need more of it than short "
-                    "ones — at 5 a six-metre strand is 30 segments and the "
-                    "curve of its flight reads as straight facets. Costs "
-                    "tear margin as well as vertices: tearing measures "
-                    "strain against segment length, so finer segments tear "
-                    "on less movement.",
+                    "solver and scallops). Web Shot allocates segments per "
+                    "unit of flight, so long shots need higher Detail to "
+                    "stay curved. Finer segments also tear on smaller local "
+                    "displacements.",
         update=_live_update)
     anchors: IntProperty(
         name="Anchor Threads", default=5, min=1, max=16,
@@ -722,85 +732,269 @@ def _buried(co, surf, nrm, dist, clear):
     return float(np.dot(off, nrm)) / max(dist, 1e-12) < -0.5
 
 
-def _build_cobweb(context, p, env_objs):
-    env_objs = [o for o in env_objs
-                if o.type == 'MESH' and not o.get("swf_web")]
-    if not env_objs:
-        return None
-    env = _env_data(context, env_objs)
-    if env is None:
-        return None
-    bvh, V, T, cum = env
+def _solve_fdm(verts, segs, pinned, q_edges, gravity_weight=0.012,
+               max_iter=160, tol=1e-6, nearest=None):
+    """Force Density Method (Schek 1974) static tension equilibrium on the
+    coarse cobweb graph.
+
+    Solves (L_q)_ff * X_free = F_grav + (L_q)_fp * X_pin via Jacobi-
+    preconditioned Conjugate Gradient in pure NumPy. Every free interior
+    junction settles into force-balanced 3D Y-angles before subdivision,
+    eliminating angular straight-line splits and frame-1 collapse pop.
+
+    Returns (relaxed_verts, mean_residual) where mean_residual is the mean
+    dimensionless net-force imbalance across free junctions.
+    """
+    X = np.asarray(verts, dtype=np.float64).copy()
+    n = len(X)
+    if n == 0 or not segs:
+        return X, 0.0
+
+    se = np.asarray(segs, dtype=np.int64)
+    ia = se[:, 0]
+    ib = se[:, 1]
+    q = np.asarray(q_edges, dtype=np.float64)
+
+    pin_mask = np.zeros(n, dtype=np.bool_)
+    if pinned:
+        pin_mask[list(pinned)] = True
+
+    diag = np.zeros(n, dtype=np.float64)
+    np.add.at(diag, ia, q)
+    np.add.at(diag, ib, q)
+
+    free_mask = (~pin_mask) & (diag > 1e-12)
+    if not free_mask.any():
+        return X, 0.0
+
+    # Gentle self-weight proportional to incident force-density * length
+    # so horizontal spans sit subtly lower without distorting tension balance
+    f_grav = np.zeros((n, 3), dtype=np.float64)
+    if gravity_weight > 0.0:
+        seg_len = np.linalg.norm(X[ib] - X[ia], axis=1)
+        load = 0.5 * q * seg_len * gravity_weight
+        np.add.at(f_grav[:, 2], ia, -load)
+        np.add.at(f_grav[:, 2], ib, -load)
+
+    # Build RHS: gravity + pinned-neighbor pull
+    B = f_grav.copy()
+    a_free_b_pin = free_mask[ia] & ~free_mask[ib]
+    b_free_a_pin = free_mask[ib] & ~free_mask[ia]
+    if a_free_b_pin.any():
+        np.add.at(B, ia[a_free_b_pin],
+                  q[a_free_b_pin, None] * X[ib[a_free_b_pin]])
+    if b_free_a_pin.any():
+        np.add.at(B, ib[b_free_a_pin],
+                  q[b_free_a_pin, None] * X[ia[b_free_a_pin]])
+
+    # Free-free edge subset for matvec (L_q)_ff * u
+    ff = free_mask[ia] & free_mask[ib]
+    fa = ia[ff]
+    fb = ib[ff]
+    fq = q[ff]
+
+    def matvec(U):
+        Y = diag[:, None] * U
+        if len(fq):
+            np.add.at(Y, fa, -fq[:, None] * U[fb])
+            np.add.at(Y, fb, -fq[:, None] * U[fa])
+        Y[~free_mask] = 0.0
+        return Y
+
+    # Jacobi-preconditioned Conjugate Gradient (independent step per axis)
+    inv_diag = np.where(free_mask, 1.0 / np.maximum(diag, 1e-12), 0.0)
+    U = np.where(free_mask[:, None], X, 0.0)
+    R = np.where(free_mask[:, None], B - matvec(U), 0.0)
+    Z = inv_diag[:, None] * R
+    P = Z.copy()
+    rz = np.sum(R * Z, axis=0)
+    b_norm = np.maximum(np.linalg.norm(B[free_mask], axis=0), 1e-12)
+
+    for _ in range(max_iter):
+        if float(np.max(np.linalg.norm(R[free_mask], axis=0) / b_norm)) < tol:
+            break
+        AP = matvec(P)
+        pAp = np.sum(P * AP, axis=0)
+        safe = pAp > 1e-24
+        if not safe.any():
+            break
+        alpha = np.where(safe, rz / np.where(safe, pAp, 1.0), 0.0)
+        U += P * alpha[None, :]
+        R -= AP * alpha[None, :]
+        Z = inv_diag[:, None] * R
+        rz_new = np.sum(R * Z, axis=0)
+        beta = np.where(rz > 1e-24, rz_new / np.where(rz > 1e-24, rz, 1.0),
+                        0.0)
+        P = Z + P * beta[None, :]
+        rz = rz_new
+
+    X[free_mask] = U[free_mask]
+
+    # Measure dimensionless equilibrium residual before any surface pushout
+    T_vec = q[:, None] * (X[ib] - X[ia])
+    T_mag = np.linalg.norm(T_vec, axis=1)
+    net = f_grav.copy()
+    denom = np.zeros(n, dtype=np.float64)
+    np.add.at(net, ia, T_vec)
+    np.add.at(net, ib, -T_vec)
+    np.add.at(denom, ia, T_mag)
+    np.add.at(denom, ib, T_mag)
+    res_arr = np.linalg.norm(net[free_mask], axis=1) / np.maximum(
+        denom[free_mask], 1e-12)
+    mean_res = float(np.mean(res_arr)) if len(res_arr) else 0.0
+
+    # Guard relaxed interior points from penetrating non-convex obstacles
+    if nearest is not None:
+        for i in np.flatnonzero(free_mask):
+            hit = nearest(X[i])
+            if hit is not None:
+                surf, nrm, dist = hit
+                if _buried(X[i], surf, nrm, dist, 2e-3):
+                    X[i] = surf + nrm * 3e-3
+
+    return X, mean_res
+
+
+def _build_cobweb_core(V, T, cum, raycast, p, nearest=None):
+    """Pure-NumPy 3-zone Theridiidae cobweb builder + FDM form-finding.
+
+    Constructs:
+      * Zone 0 (Frame / Scaffolding): crevice-biased corner & bridge draglines
+        with permanent anchors and high pre-tension.
+      * Zone 1 (Tangle Fill): spider edge-walking spin that caps interior
+        valence to produce predominantly degree-3 Y-junctions.
+      * Zone 2 (Gumfoot Trap Lines): near-vertical downward threads to
+        substrate surfaces with weak breakaway basal attachment discs.
+    Relaxes the coarse graph via Force Density Method before parabolic
+    catenary subdivision, and emits per-edge/per-point silk mechanics arrays.
+    """
     rnd = random.Random(p.seed)
-    from mathutils import Vector
+    age = float(getattr(p, "cobweb_age", 0.25))
+    gumfoot_amt = float(getattr(p, "cobweb_gumfoot", 0.35))
 
-    verts = []          # np arrays, world space
-    segs = []           # [ia, ib]
+    verts = []          # list of float64 (3,) arrays
+    segs = []           # list of [ia, ib]
+    seg_cls = []        # list of SILK_FRAME / SILK_TANGLE / SILK_GUMFOOT
+    deg = []            # coarse vertex degree
     pinned = set()
+    pin_break_coarse = []  # 0.0 = permanent; >0 = dimensionless breakaway
 
-    def add_vert(co, pin=False):
+    def add_vert(co, pin=False, pbreak=0.0):
         verts.append(np.asarray(co, dtype=np.float64))
+        deg.append(0)
+        pin_break_coarse.append(float(pbreak) if pin else 0.0)
+        idx = len(verts) - 1
         if pin:
-            pinned.add(len(verts) - 1)
-        return len(verts) - 1
+            pinned.add(idx)
+        return idx
 
-    # ---- initial anchor lines between surfaces ----
-    # Anchor Span sets the target line length, but the ray reach extends
-    # to the whole selected setup so a web can bridge separate / floating
-    # pieces of geometry (e.g. strung between two objects like a bridge),
-    # not only facing surfaces close together.
+    def add_seg(ia, ib, cls):
+        segs.append([ia, ib])
+        seg_cls.append(cls)
+        deg[ia] += 1
+        deg[ib] += 1
+        return len(segs) - 1
+
+    def split_seg(k, t_val):
+        ia, ib = segs[k]
+        cls = seg_cls[k]
+        ni = add_vert(verts[ia] * (1.0 - t_val) + verts[ib] * t_val,
+                      pin=False)
+        segs[k] = [ia, ni]
+        k2 = len(segs)
+        segs.append([ni, ib])
+        seg_cls.append(cls)
+        # ia and ib keep the same total degree; ni starts with degree 2
+        deg[ni] = 2
+        return ni, k, k2
+
     span = p.radius * 2.0
-    diag = float(np.linalg.norm(V.max(0) - V.min(0)))
+    vmin, vmax = V.min(0), V.max(0)
+    diag = float(np.linalg.norm(vmax - vmin))
     bridge = p.cobweb_bridge
-    # bridging wants the ray to cross the whole setup; local webbing
-    # keeps its reach near the anchor span so threads stay short
     reach = max(span, diag * 1.05) if bridge > 0.0 else span
     min_len = span * 0.05
-    # at high bias, reject short anchors that hug a single surface so
-    # the web is carried by long spanning cables
     if bridge > 0.0:
         min_len = max(min_len, diag * 0.35 * bridge)
 
+    # ---- O(1) crevice-weighted anchor candidate pool ----
+    pool_n = min(max(p.cobweb_initial * 6, 96), 400)
+    pool_pts = np.empty((pool_n, 3), dtype=np.float64)
+    pool_nrm = np.empty((pool_n, 3), dtype=np.float64)
+    crevice = np.zeros(pool_n, dtype=np.float64)
+    probe_len = max(span * 0.65, min_len * 2.0)
+
+    for i in range(pool_n):
+        pt, nrm = _sample_surface(rnd, V, T, cum)
+        pool_pts[i] = pt
+        pool_nrm[i] = nrm
+        # build orthonormal tangent basis around nrm for 5 hemisphere probes
+        ref = np.array([1.0, 0.0, 0.0]) if abs(nrm[0]) < 0.8 \
+            else np.array([0.0, 1.0, 0.0])
+        t1 = np.cross(nrm, ref)
+        t1 /= (np.linalg.norm(t1) + 1e-12)
+        t2 = np.cross(nrm, t1)
+        dirs = (
+            nrm,
+            nrm * 0.57 + t1 * 0.82,
+            nrm * 0.57 - t1 * 0.82,
+            nrm * 0.57 + t2 * 0.82,
+            nrm * 0.57 - t2 * 0.82,
+        )
+        hits = 0
+        for dr in dirs:
+            h = raycast(pt + nrm * 1e-4, dr, probe_len)
+            if h is None:
+                dr_flip = dr - nrm * (2.0 * float(np.dot(dr, nrm)))
+                h = raycast(pt - nrm * 1e-4, dr_flip, probe_len)
+            if h is not None:
+                hits += 1
+        crevice[i] = hits / 5.0
+
+    z_span = max(float(vmax[2] - vmin[2]), 1e-6)
+    z_norm = np.clip((pool_pts[:, 2] - vmin[2]) / z_span, 0.0, 1.0)
+    w_corner = (0.18 + 2.8 * crevice) * (0.75 + 0.5 * z_norm)
+    cum_corner = np.cumsum(w_corner)
+    cum_corner /= max(float(cum_corner[-1]), 1e-12)
+
+    def sample_corner():
+        idx = int(np.searchsorted(cum_corner, rnd.random()))
+        idx = min(idx, pool_n - 1)
+        return pool_pts[idx].copy(), pool_nrm[idx].copy()
+
+    # ---- Zone 0: initial structural frame / scaffolding cables ----
     attempts = 0
     budget = p.cobweb_initial * 60
     while len(segs) < p.cobweb_initial and attempts < budget:
         attempts += 1
-        a, na = _sample_surface(rnd, V, T, cum)
         if rnd.random() >= bridge:
-            # (a) outward normal-biased ray — fills corners / concave props
+            a, na = sample_corner()
             d = _rand_unit(rnd)
-            if d.dot(na) < 0.0:
-                d = -d                        # keep in outward hemisphere
+            if float(d.dot(na)) < 0.0:
+                d = -d
             if rnd.random() < 0.5:
-                d = d + na * 1.2              # half strongly normal-biased
+                d = d + na * 1.2
             d = d / (np.linalg.norm(d) + 1e-12)
-            hit = bvh.ray_cast(Vector(a + na * 1e-4), Vector(d), reach)
-            if hit[0] is None:
-                # normals may face the other way (walls, flipped winding)
-                d2 = d - na * (2.0 * d.dot(na))
-                hit = bvh.ray_cast(Vector(a - na * 1e-4), Vector(d2),
-                                   reach)
+            hit = raycast(a + na * 1e-4, d, reach)
+            if hit is None:
+                d2 = d - na * (2.0 * float(d.dot(na)))
+                hit = raycast(a - na * 1e-4, d2, reach)
         else:
-            # (b) span toward another surface sample — bridges the gap
-            # between separate pieces of geometry
+            a, _na = _sample_surface(rnd, V, T, cum)
             b0, _nb = _sample_surface(rnd, V, T, cum)
             dvec = b0 - a
-            dl = np.linalg.norm(dvec)
+            dl = float(np.linalg.norm(dvec))
             if dl < 1e-6:
                 continue
             dirv = dvec / dl
-            hit = bvh.ray_cast(Vector(a + dirv * 1e-4), Vector(dirv),
-                               reach)
-        if hit[0] is None:
+            hit = raycast(a + dirv * 1e-4, dirv, reach)
+        if hit is None:
             continue
         b = np.asarray(hit[0], dtype=np.float64)
-        if np.linalg.norm(b - a) < min_len:
+        if float(np.linalg.norm(b - a)) < min_len:
             continue
-        segs.append([add_vert(a, True), add_vert(b, True)])
+        add_seg(add_vert(a, True, 0.0), add_vert(b, True, 0.0), SILK_FRAME)
 
-    # last resort for very sparse or widely separated geometry: connect
-    # distant surface-point pairs directly, so a bridge web still forms
-    # even when rays through the gap keep missing
     if bridge > 0.0:
         need = max(4, int(p.cobweb_initial * (0.25 + 0.75 * bridge)))
         tries = 0
@@ -808,40 +1002,44 @@ def _build_cobweb(context, p, env_objs):
             tries += 1
             a, _ = _sample_surface(rnd, V, T, cum)
             b, _ = _sample_surface(rnd, V, T, cum)
-            if np.linalg.norm(b - a) > max(min_len, diag * 0.25):
-                segs.append([add_vert(a, True), add_vert(b, True)])
+            if float(np.linalg.norm(b - a)) > max(min_len, diag * 0.25):
+                add_seg(add_vert(a, True, 0.0), add_vert(b, True, 0.0),
+                        SILK_FRAME)
 
-    # safety net: geometry that no ray could link (fully separate pieces
-    # with Bridge Bias at 0) still gets a few anchors rather than failing
     tries = 0
     floor = min(4, p.cobweb_initial)
     while len(segs) < floor and tries < 400:
         tries += 1
         a, _ = _sample_surface(rnd, V, T, cum)
         b, _ = _sample_surface(rnd, V, T, cum)
-        if np.linalg.norm(b - a) > span * 0.05:
-            segs.append([add_vert(a, True), add_vert(b, True)])
+        if float(np.linalg.norm(b - a)) > span * 0.05:
+            add_seg(add_vert(a, True, 0.0), add_vert(b, True, 0.0), SILK_FRAME)
 
     if not segs:
         return None
 
-    # ---- spiders spin threads ----
-    def spawn_on_thread():
-        """Split a random segment and return the new junction vertex
-        keeps every spawn topologically attached to the web."""
-        k = rnd.randrange(len(segs))
-        ia, ib = segs[k]
-        t = rnd.uniform(0.15, 0.85)
-        ni = add_vert(verts[ia] * (1 - t) + verts[ib] * t)
-        segs[k] = [ia, ni]
-        segs.append([ni, ib])
-        return ni
+    # ---- Zone 1: spiders spin valence-capped Y-junction tangle mesh ----
+    # Spiders walk along a segment before launching their next thread rather
+    # than piling onto the junction they just created, producing predominantly
+    # degree-3 Y-junctions matching real Theridiidae 3D web micro-CT graphs.
+    min_split_len = p.cobweb_jump * 0.06
+    sec_pin_break = 0.35 * (1.0 - 0.35 * age)
 
-    spiders = [spawn_on_thread() for _ in range(p.cobweb_spiders)]
+    def pick_walk_spot():
+        """Choose (seg_idx, t) along an existing thread without splitting
+        until a launch actually succeeds (avoids orphaned degree-2 nodes)."""
+        best_k = rnd.randrange(len(segs))
+        for _ in range(5):
+            k = rnd.randrange(len(segs))
+            ia, ib = segs[k]
+            if float(np.linalg.norm(verts[ib] - verts[ia])) >= min_split_len:
+                best_k = k
+                break
+        return ("edge", best_k, rnd.uniform(0.18, 0.82))
 
-    # random clumping: a few attractor centres pull spiders into dense
-    # local knots, leaving sparser spans between the uneven density of
-    # real cobwebs. Each spider gravitates toward its assigned centre.
+    # Each spider state is either ("edge", seg_idx, t) or ("vert", vert_idx)
+    spiders = [pick_walk_spot() for _ in range(p.cobweb_spiders)]
+
     clump = p.cobweb_clump
     clump_centers = []
     spider_home = [0] * len(spiders)
@@ -858,28 +1056,45 @@ def _build_cobweb(context, p, env_objs):
         if clump_centers:
             spider_home[sj] = rnd.randrange(len(clump_centers))
 
+    def spider_pos(st):
+        if st[0] == "vert":
+            return verts[st[1]]
+        ia, ib = segs[st[1]]
+        t = st[2]
+        return verts[ia] * (1.0 - t) + verts[ib] * t
+
+    def commit_origin(st):
+        """Materialize a deferred edge walk into a real vertex when a step
+        succeeds."""
+        if st[0] == "vert":
+            return st[1]
+        ni, _, _ = split_seg(st[1], st[2])
+        return ni
+
     relocate_every = max(3, int(round(30.0 - 24.0 * p.cobweb_spread)))
     long_jump_p = 0.08 + 0.32 * p.cobweb_spread
+
     for step in range(p.cobweb_steps):
         si = step % len(spiders)
-        # periodic relocation spreads spinning over the whole web instead
-        # of letting each spider random-walk a local clump
         if step > 0 and (step // len(spiders)) % relocate_every == 0 \
                 and si == 0:
             for sj in range(len(spiders)):
-                spiders[sj] = spawn_on_thread()
+                spiders[sj] = pick_walk_spot()
                 rehome(sj)
-        pi = spiders[si]
-        P = verts[pi]
+
+        st = spiders[si]
+        if st[0] == "vert" and (st[1] not in pinned) and deg[st[1]] >= 4:
+            st = pick_walk_spot()
+            spiders[si] = st
+
+        P = spider_pos(st)
         placed = False
         for _try in range(6):
             jump = p.cobweb_jump * (2.5 if rnd.random() < long_jump_p
                                     else 1.0)
             if clump_centers and rnd.random() < clump_p:
-                # head toward the assigned clump centre (with wander), so
-                # spinning knots up there; once close it spins locally
                 toward = clump_centers[spider_home[si]] - P
-                dc = np.linalg.norm(toward)
+                dc = float(np.linalg.norm(toward))
                 if dc > 1e-6:
                     bdir = toward / dc + _rand_unit(rnd) * 0.6
                     bdir = bdir / (np.linalg.norm(bdir) + 1e-12)
@@ -889,91 +1104,331 @@ def _build_cobweb(context, p, env_objs):
                     Q = P + _rand_unit(rnd) * rnd.uniform(0.15, 1.0) * jump
             else:
                 Q = P + _rand_unit(rnd) * rnd.uniform(0.15, 1.0) * jump
-            # blocked by geometry -> land on the surface (new anchor)
+
             dvec = Q - P
-            dist = np.linalg.norm(dvec)
+            dist = float(np.linalg.norm(dvec))
             if dist < 1e-9:
                 continue
             dirv = dvec / dist
-            hit = bvh.ray_cast(Vector(P + dirv * 1e-4), Vector(dirv), dist)
-            if hit[0] is not None:
-                land = (np.asarray(hit[0])
-                        + np.asarray(hit[1]) * 2e-3)
-                ni = add_vert(land, True)
-                segs.append([pi, ni])
-                spiders[si] = ni
+            hit = raycast(P + dirv * 1e-4, dirv, dist)
+            if hit is not None:
+                land = (np.asarray(hit[0], dtype=np.float64)
+                        + np.asarray(hit[1], dtype=np.float64) * 2e-3)
+                if float(np.linalg.norm(land - P)) < p.cobweb_jump * 0.05:
+                    continue
+                pi = commit_origin(st)
+                ni = add_vert(land, True, sec_pin_break)
+                k_new = add_seg(pi, ni, SILK_TANGLE)
+                # Walk back a short way along the new thread ~75% of the time
+                if rnd.random() < 0.75:
+                    spiders[si] = ("edge", k_new, rnd.uniform(0.25, 0.78))
+                else:
+                    spiders[si] = ("vert", ni)
                 placed = True
                 break
-            # connect to the nearest existing thread
+
+            # Connect to the nearest existing thread (avoiding the segment we
+            # are currently standing on when deferred)
             A = np.stack([verts[s[0]] for s in segs])
             B = np.stack([verts[s[1]] for s in segs])
             D = B - A
             L2 = np.einsum('ij,ij->i', D, D)
-            t = np.clip(np.einsum('ij,ij->i', Q - A, D)
-                        / np.maximum(L2, 1e-12), 0.0, 1.0)
-            C = A + D * t[:, None]
-            k = int(np.argmin(np.linalg.norm(C - Q, axis=1)))
+            t_arr = np.clip(np.einsum('ij,ij->i', Q - A, D)
+                            / np.maximum(L2, 1e-12), 0.0, 1.0)
+            C = A + D * t_arr[:, None]
+            d_sq = np.einsum('ij,ij->i', C - Q, C - Q)
+            if st[0] == "edge":
+                d_sq[st[1]] = np.inf
+            k = int(np.argmin(d_sq))
+            if not np.isfinite(d_sq[k]):
+                continue
             R = C[k]
-            if np.linalg.norm(R - P) < p.cobweb_jump * 0.05:
-                continue  # degenerate — retry with a new target
-            tk = t[k]
+            if float(np.linalg.norm(R - P)) < p.cobweb_jump * 0.05:
+                continue
+
+            tk = float(t_arr[k])
             ia, ib = segs[k]
-            if tk < 0.08:
+            # Never snap onto an interior vertex that already has degree >= 3
+            # (split the edge instead to form a clean degree-3 Y-junction)
+            can_ia = (ia in pinned) or (deg[ia] < 3)
+            can_ib = (ib in pinned) or (deg[ib] < 3)
+
+            pi = commit_origin(st)
+            if tk < 0.08 and can_ia and ia != pi:
                 ni = ia
-            elif tk > 0.92:
+                walk_choices = (k,)
+            elif tk > 0.92 and can_ib and ib != pi:
                 ni = ib
-            else:  # split the thread at the landing point
-                ni = add_vert(R)
-                segs[k] = [ia, ni]
-                segs.append([ni, ib])
-            segs.append([pi, ni])
-            spiders[si] = ni
+                walk_choices = (k,)
+            else:
+                t_split = float(np.clip(tk, 0.14, 0.86))
+                ni, k1, k2 = split_seg(k, t_split)
+                walk_choices = (k1, k2)
+
+            if ni == pi:
+                continue
+            k_new = add_seg(pi, ni, SILK_TANGLE)
+
+            # Spider edge-walking: crawl along an incident segment ~88% of the
+            # time so the landing junction stays at degree 3 (Y-junction)
+            if rnd.random() < 0.88:
+                cands = list(walk_choices) + [k_new]
+                # Prefer segments long enough to split cleanly
+                long_c = [
+                    ck for ck in cands
+                    if float(np.linalg.norm(
+                        verts[segs[ck][1]] - verts[segs[ck][0]]))
+                    >= min_split_len
+                ]
+                chosen = rnd.choice(long_c) if long_c else k_new
+                spiders[si] = ("edge", chosen, rnd.uniform(0.22, 0.78))
+            else:
+                spiders[si] = ("vert", ni)
             placed = True
             break
+
         if not placed:
-            spiders[si] = spawn_on_thread()  # stuck spider relocates
+            spiders[si] = pick_walk_spot()
             rehome(si)
 
-    # ---- to bmesh, with sag + detail subdivision ----
-    bm = bmesh.new()
-    bverts = [bm.verts.new(tuple(co)) for co in verts]
+    # ---- Zone 2: vertical pre-tensioned gumfoot breakaway trap lines ----
+    # Cast downward from lower-zone tangle spans toward substrate surfaces
+    # below; bottom attachment discs carry a low breakaway threshold so they
+    # pop and recoil upward when disturbed while the upper frame stays intact.
+    if gumfoot_amt > 0.0 and segs:
+        n_gum = max(2, int(round(max(8, p.cobweb_initial * 0.5)
+                                 * gumfoot_amt)))
+        v_arr_tmp = np.asarray(verts, dtype=np.float64)
+        z_lo = float(v_arr_tmp[:, 2].min())
+        z_hi = float(v_arr_tmp[:, 2].max())
+        z_cut = z_lo + 0.70 * max(z_hi - z_lo, 1e-6)
+        gum_reach = max(span * 1.4, diag * 0.85)
+        gum_min = max(min_len * 0.35, 0.03)
+        gum_pin_break = 0.09 * (1.0 - 0.30 * age)
 
-    def edge(a, b):
-        if a is b:
+        lower_segs = [
+            k for k, (ia, ib) in enumerate(segs)
+            if 0.5 * (verts[ia][2] + verts[ib][2]) <= z_cut
+            and float(np.linalg.norm(verts[ib] - verts[ia])) >= min_split_len
+        ]
+        if not lower_segs:
+            lower_segs = list(range(len(segs)))
+
+        gum_added = 0
+        for _ in range(n_gum * 10):
+            if gum_added >= n_gum:
+                break
+            k = rnd.choice(lower_segs)
+            ia, ib = segs[k]
+            u = rnd.uniform(0.22, 0.78)
+            P = verts[ia] * (1.0 - u) + verts[ib] * u
+            # Near-vertical downward ray within +/-14 deg gravity cone
+            theta = rnd.uniform(0.0, 0.24)
+            phi = rnd.uniform(0.0, 2.0 * math.pi)
+            dirv = np.array([
+                math.sin(theta) * math.cos(phi),
+                math.sin(theta) * math.sin(phi),
+                -math.cos(theta),
+            ], dtype=np.float64)
+            hit = raycast(P + dirv * 1e-4, dirv, gum_reach)
+            if hit is None:
+                continue
+            land = (np.asarray(hit[0], dtype=np.float64)
+                    + np.asarray(hit[1], dtype=np.float64) * 2e-3)
+            if float(np.linalg.norm(land - P)) < gum_min:
+                continue
+            nj, _, _ = split_seg(k, u)
+            nb = add_vert(land, True, gum_pin_break)
+            add_seg(nj, nb, SILK_GUMFOOT)
+            gum_added += 1
+
+    # ---- Force Density Method (FDM) static equilibrium ----
+    # Assign class-specific force densities q_e = T_e / L_e so primary frame
+    # cables curve gently under tangle load and every interior junction sits
+    # in 3D tension balance before subdivision.
+    q_table = (
+        3.2 * (1.0 - 0.30 * age),   # SILK_FRAME
+        0.85 * (1.0 - 0.35 * age),  # SILK_TANGLE
+        1.65 * (1.0 - 0.25 * age),  # SILK_GUMFOOT
+    )
+    q_edges = np.array([q_table[c] for c in seg_cls], dtype=np.float64)
+    grav_w = 0.012 * (1.0 + 1.5 * age)
+    verts_eq, fdm_residual = _solve_fdm(
+        verts, segs, pinned, q_edges, gravity_weight=grav_w, nearest=nearest
+    )
+
+    # ---- Parabolic catenary subdivision + mechanical attributes ----
+    # Material table per silk class:
+    #   (compliance_per_len, tear_scale, yield_strain, hysteresis,
+    #    sag_mult, rad_scale)
+    mat_table = (
+        # SILK_FRAME (major ampullate dragline: stiff, strong, thicker)
+        (0.000008 * (1.0 + 0.45 * age), 1.45 * (1.0 - 0.20 * age),
+         0.14, 0.55, 0.18, 1.38 + 0.12 * age),
+        # SILK_TANGLE (viscid/capture fill: ~15x softer than frame,
+        # hyper-extensible, high viscoelastic hysteresis, gossamer thin)
+        (0.000120 * (1.0 + 0.55 * age), 2.15 * (1.0 - 0.20 * age),
+         0.07, 0.72, 1.00, 0.58 + 0.22 * age),
+        # SILK_GUMFOOT (pre-tensioned trap line: taut, moderate compliance)
+        (0.000035 * (1.0 + 0.40 * age), 0.90,
+         0.10, 0.62, 0.06, 0.85 + 0.10 * age),
+    )
+
+    # Coarse junction radius scale = max incident class thickness (+10% knot
+    # reinforcement at interior branching junctions)
+    n_coarse = len(verts_eq)
+    coarse_rad = np.full(n_coarse, 0.58, dtype=np.float32)
+    for (ia, ib), cls in zip(segs, seg_cls):
+        r = mat_table[cls][5]
+        if r > coarse_rad[ia]:
+            coarse_rad[ia] = r
+        if r > coarse_rad[ib]:
+            coarse_rad[ib] = r
+    for i in range(n_coarse):
+        if i not in pinned and deg[i] >= 3:
+            coarse_rad[i] *= 1.10
+
+    out_verts = [verts_eq[i].copy() for i in range(n_coarse)]
+    out_pin = [i in pinned for i in range(n_coarse)]
+    out_pin_break = list(pin_break_coarse)
+    out_rad = list(coarse_rad)
+    # Slender-body drag scales inversely with radius (dusty aged webs also
+    # catch more air)
+    drag_age = 1.0 + 0.35 * age
+    out_drag = [float(drag_age / max(r, 0.25)) for r in coarse_rad]
+
+    out_edges = []
+    out_cls = []
+    out_comp = []
+    out_tear = []
+    out_yield = []
+    out_hyst = []
+    seen_edges = set()
+
+    def push_edge(u, v, cls):
+        if u == v:
             return
-        try:
-            bm.edges.new((a, b))
-        except ValueError:
-            pass
+        key = (u, v) if u < v else (v, u)
+        if key in seen_edges:
+            return
+        seen_edges.add(key)
+        comp, tscale, ystr, hyst, _, _ = mat_table[cls]
+        out_edges.append((u, v))
+        out_cls.append(cls)
+        out_comp.append(comp)
+        out_tear.append(tscale)
+        out_yield.append(ystr)
+        out_hyst.append(hyst)
 
-    segn = max(p.cobweb_detail, 1) + 1
-    for ia, ib in segs:
-        a, b = verts[ia], verts[ib]
-        length = np.linalg.norm(b - a)
-        droop = length * p.cobweb_sag * rnd.uniform(0.2, 1.0)
-        prev = bverts[ia]
+    segn_max = max(p.cobweb_detail, 1) + 1
+    # Adaptive subdivision floor: normal spans get the full cobweb_detail + 1
+    # segments, while short junction-to-junction ties avoid millimetre slivers
+    # that create extreme mass ratios and premature tearing.
+    min_sub_len = max(p.cobweb_jump * 0.12, 0.025)
+    for (ia, ib), cls in zip(segs, seg_cls):
+        a, b = verts_eq[ia], verts_eq[ib]
+        dvec = b - a
+        length = float(np.linalg.norm(dvec))
+        if length < 1e-9:
+            continue
+        segn = max(1, min(segn_max, int(length / min_sub_len)))
+        # Horizontal projection: vertical gumfoot lines do not sag sideways
+        vz = abs(dvec[2]) / length
+        horiz = math.sqrt(max(1.0 - vz * vz, 0.0))
+        sag_mult = mat_table[cls][4]
+        rad_c = mat_table[cls][5]
+        droop = (length * p.cobweb_sag * sag_mult * horiz
+                 * (0.45 + 0.85 * age) * rnd.uniform(0.55, 1.15))
+
+        prev = ia
         for s in range(1, segn):
             t = s / segn
-            co = a + (b - a) * t
-            co = co.copy()
-            co[2] -= math.sin(math.pi * t) * droop
-            co += (np.array([rnd.uniform(-1, 1) for _ in range(3)])
-                   * p.jitter * 0.02 * length)
-            v = bm.verts.new(tuple(co))
-            edge(prev, v)
-            prev = v
-        edge(prev, bverts[ib])
+            co = a + dvec * t
+            # Small-sag catenary parabola 4*t*(1-t)
+            co[2] -= (4.0 * t * (1.0 - t)) * droop
+            if p.jitter > 0.0:
+                co += (np.array([rnd.uniform(-1.0, 1.0) for _ in range(3)])
+                       * p.jitter * 0.015 * length * (0.35 + 0.65 * sag_mult))
+            vi = len(out_verts)
+            out_verts.append(co)
+            out_pin.append(False)
+            out_pin_break.append(0.0)
+            out_rad.append(rad_c)
+            out_drag.append(float(drag_age / max(rad_c, 0.25)))
+            push_edge(prev, vi, cls)
+            prev = vi
+        push_edge(prev, ib, cls)
 
-    bm.verts.index_update()
-    pin_indices = {bverts[i].index for i in pinned}
+    return {
+        "verts": np.asarray(out_verts, dtype=np.float64),
+        "edges": np.asarray(out_edges, dtype=np.int32),
+        "pin": np.asarray(out_pin, dtype=np.bool_),
+        "pin_break": np.asarray(out_pin_break, dtype=np.float32),
+        "rad_scale": np.asarray(out_rad, dtype=np.float32),
+        "drag_scale": np.asarray(out_drag, dtype=np.float32),
+        "silk_class": np.asarray(out_cls, dtype=np.int32),
+        "compliance": np.asarray(out_comp, dtype=np.float32),
+        "tear_scale": np.asarray(out_tear, dtype=np.float32),
+        "yield_strain": np.asarray(out_yield, dtype=np.float32),
+        "hysteresis": np.asarray(out_hyst, dtype=np.float32),
+        "coarse": {
+            "verts": verts_eq,
+            "segs": segs,
+            "seg_cls": seg_cls,
+            "deg": deg,
+            "pinned": pinned,
+            "q_edges": q_edges,
+            "fdm_residual": fdm_residual,
+        },
+    }
+
+
+def _build_cobweb(context, p, env_objs):
+    env_objs = [o for o in env_objs
+                if o.type == 'MESH' and not o.get("swf_web")]
+    if not env_objs:
+        return None
+    env = _env_data(context, env_objs)
+    if env is None:
+        return None
+    bvh, V, T, cum = env
+    from mathutils import Vector
+
+    def raycast(origin, direction, max_dist):
+        hit = bvh.ray_cast(Vector(origin), Vector(direction), float(max_dist))
+        if hit[0] is None:
+            return None
+        return (np.asarray(hit[0], dtype=np.float64),
+                np.asarray(hit[1], dtype=np.float64))
+
+    def nearest(pt):
+        co, nrm, _idx, d = bvh.find_nearest(Vector(pt))
+        if co is None or d is None:
+            return None
+        return (np.asarray(co, dtype=np.float64),
+                np.asarray(nrm, dtype=np.float64), float(d))
+
+    data = _build_cobweb_core(V, T, cum, raycast, p, nearest=nearest)
+    if data is None or len(data["edges"]) == 0:
+        return None
 
     me = bpy.data.meshes.new("Cobweb")
-    bm.to_mesh(me)
-    bm.free()
+    me.from_pydata(data["verts"].tolist(), data["edges"].tolist(), [])
+    me.update()
 
-    attr = me.attributes.new(A_PIN, 'BOOLEAN', 'POINT')
-    for idx in pin_indices:
-        attr.data[idx].value = True
+    def write_attr(name, dtype, domain, values):
+        attr = me.attributes.new(name, dtype, domain)
+        attr.data.foreach_set("value", values)
+
+    write_attr(A_PIN,          'BOOLEAN', 'POINT', data["pin"])
+    write_attr(A_PIN_BREAK,    'FLOAT',   'POINT', data["pin_break"])
+    write_attr(A_RAD_SCALE,    'FLOAT',   'POINT', data["rad_scale"])
+    write_attr(A_DRAG_SCALE,   'FLOAT',   'POINT', data["drag_scale"])
+    write_attr(A_SILK_CLASS,   'INT',     'EDGE',  data["silk_class"])
+    write_attr(A_COMPLIANCE,   'FLOAT',   'EDGE',  data["compliance"])
+    write_attr(A_TEAR_SCALE,   'FLOAT',   'EDGE',  data["tear_scale"])
+    write_attr(A_YIELD_STRAIN, 'FLOAT',   'EDGE',  data["yield_strain"])
+    write_attr(A_HYSTERESIS,   'FLOAT',   'EDGE',  data["hysteresis"])
 
     return me, "Cobweb"
 

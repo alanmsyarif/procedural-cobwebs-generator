@@ -400,7 +400,7 @@ def apply_solver(obj, collider=None, report=None):
                             "_attribute_name") and ok
     if not ok and report:
         report({'WARNING'},
-               "Couldn't auto-bind pins — set 'Pin Vertices' to "
+               "Could not auto-bind pins: set 'Pin Vertices' to "
                "attribute '%s' manually." % A_PIN)
 
     if collider is not None:

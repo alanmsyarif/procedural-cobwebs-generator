@@ -170,8 +170,8 @@ def set_modifier_input(mod, group, sock_name, value, suffix=""):
     Blender 5.2 moved these values off the modifier's IDProperties onto
     `modifier.properties.inputs.<identifier>`, where the plain value lives
     in `.value` and the attribute toggle in `.attribute_name`. Older builds
-    only have the `mod[identifier]` mapping — with `mod[identifier +
-    "_use_attribute"]` / `"_attribute_name"` for the attribute form — so
+    only have the `mod[identifier]` mapping (with `mod[identifier +
+    "_use_attribute"]` / `"_attribute_name"` for the attribute form), so
     both paths are tried."""
     ident = input_identifier(group, sock_name)
     if not ident:
@@ -197,3 +197,41 @@ def set_modifier_input(mod, group, sock_name, value, suffix=""):
         return True
     except (KeyError, TypeError):
         return False
+
+
+def get_modifier_input(mod, group, sock_name, default=None):
+    """Read a geometry-nodes modifier input value by socket name."""
+    ident = input_identifier(group, sock_name)
+    if not ident:
+        return default
+    ins = getattr(getattr(mod, "properties", None), "inputs", None)
+    item = getattr(ins, ident, None) if ins is not None else None
+    if item is not None and hasattr(item, "value"):
+        try:
+            return item.value
+        except (AttributeError, TypeError):
+            pass
+    try:
+        return mod[ident]
+    except (KeyError, TypeError):
+        return default
+
+
+def draw_modifier_input(layout, mod, group, sock_name, text=None):
+    """Draw a geometry-nodes modifier input control in a panel layout."""
+    ident = input_identifier(group, sock_name)
+    if not ident:
+        return False
+    label = sock_name if text is None else text
+    ins = getattr(getattr(mod, "properties", None), "inputs", None)
+    item = getattr(ins, ident, None) if ins is not None else None
+    if item is not None and hasattr(item, "value"):
+        layout.prop(item, "value", text=label)
+        return True
+    try:
+        if ident in mod:
+            layout.prop(mod, '["%s"]' % ident, text=label)
+            return True
+    except TypeError:
+        pass
+    return False

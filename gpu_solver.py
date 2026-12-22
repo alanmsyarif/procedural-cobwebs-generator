@@ -702,13 +702,11 @@ class ARN_GPUProps(PropertyGroup):
     enabled: BoolProperty(name="Enabled", default=False)
     tension: FloatProperty(
         name="Tension", default=0.8, min=0.0, max=5.0, soft_max=2.0,
-        description="1 = taut threads, rest lengths exactly as built; "
-                    "lower = slack that droops into catenaries. Above 1 the "
-                    "threads are built short and pull permanently, 15% per "
-                    "unit — 2 is 15%, 5 is 60% and hauls on whatever the "
-                    "web is anchored to. Costs tear margin: tearing measures "
-                    "stretch against rest length and this shrinks it, so the "
-                    "panel below reports what the threshold is really worth.")
+        description="1 = taut threads (rest lengths as built); lower = slack "
+                    "drooping into catenaries. Above 1 pre-tensions rest "
+                    "lengths by 15% per unit (2 is 15%, 5 is 60%). Higher "
+                    "pre-tension reduces tear margin; the panel shows the "
+                    "effective threshold.")
     resist_compression: BoolProperty(
         name="Resist Compression", default=False,
         description="Off = silk-like unilateral constraints (threads pull "
@@ -754,43 +752,52 @@ class ARN_GPUProps(PropertyGroup):
                     "mesh SDF depending on Shape)")
     pull_collider: BoolProperty(
         name="Web Pulls Collider (Experimental)", default=False,
-        description="Two-way coupling: threads stuck to the Collider haul "
-                    "it around instead of only being held by it fire a "
-                    "web shot at a prop and drag it over. The object is "
-                    "moved by Blender's rigid body sim, so its mass, "
-                    "friction, gravity and tumble come from the Physics "
-                    "tab. Single Collider object, not collections")
+        description="Two-way coupling: threads stuck to the Collider haul it "
+                    "around using Blender's rigid body sim (mass, friction, "
+                    "gravity and tumble come from the Physics tab). Single "
+                    "Collider object only")
     pull_strength: FloatProperty(
         name="Pull Strength", default=200.0, min=0.0, max=100000.0,
-        description="Scales thread stretch into force field strength. The "
-                    "main dial: raise it if the web tugs but nothing moves. "
-                    "Not newtons rigid body force fields have no physical "
-                    "unit, so tune it by eye")
+        description="Scales thread stretch into rigid-body force field "
+                    "strength. Raise it if the web tugs without moving the "
+                    "prop (unitless, tune by eye)")
     collider_static: BoolProperty(
         name="Static", default=False, update=_static_update,
-        description="Make the collider a Passive rigid body it holds the "
-                    "web but the web can never move it. Off = Active, free "
-                    "to be pulled")
+        description="Make the collider a Passive rigid body (holds the web "
+                    "without moving). Off = Active, free to be pulled")
     collider_collection: PointerProperty(
         name="Collider Collection", type=bpy.types.Collection,
         description="Collide against every mesh in this collection "
                     "(overrides the single Collider). Always baked as a "
-                    "merged mesh SDF; treated as static for animated "
-                    "collision use a single Collider object instead")
+                    "merged static mesh SDF; use a single Collider object "
+                    "for animated collision")
     collision_offset: FloatProperty(name="Collision Offset", default=0.01,
                                     min=0.0, max=1.0)
     friction: FloatProperty(name="Friction", default=0.5, min=0.0, max=1.0)
     stickiness: FloatProperty(
         name="Stickiness", default=0.0, min=0.0, max=1.0,
-        description="How readily threads adhere to the collider on "
-                    )
+        description="Fraction of colliding thread vertices that latch onto "
+                    "the collider surface on contact")
     stick_follow: BoolProperty(
         name="Stuck Follows Collider", default=True,
-        description="Threads anchored on the collider a web shot's impact "
-                    "points, or contacts latched by Stickiness are carried "
-                    "along as it moves and turns, instead of staying behind "
-                    "in mid-air. Single collider object only")
+        description="Threads anchored on the collider (Web Shot impact "
+                    "points or sticky contacts) move and rotate with it. "
+                    "Single collider object only")
     seed: IntProperty(name="Seed", default=0, min=0)
+    # Panel-only section foldouts (no simulation side effects)
+    ui_forces: BoolProperty(
+        name="Forces & Wind", default=True,
+        description="Show gravity, wind and curl-noise turbulence settings")
+    ui_collision: BoolProperty(
+        name="Collision", default=False,
+        description="Show collider shape, stickiness and rigid-body pull "
+                    "settings")
+    ui_tearing: BoolProperty(
+        name="Tearing", default=True,
+        description="Show tear threshold and pre-tension margin warnings")
+    ui_quality: BoolProperty(
+        name="Solver Quality", default=False,
+        description="Show substeps, iterations, compression and seed")
 
 
 class ARN_OT_add_gpu_solver(Operator):
@@ -811,8 +818,11 @@ class ARN_OT_add_gpu_solver(Operator):
         obj = context.object
         others = [o for o in context.selected_objects
                   if o is not obj and o.type == 'MESH']
-        enable_gpu_solver(context, obj, others[0] if others else None)
-        self.report({'INFO'}, "GPU solver active, play from frame 1.")
+        collider = others[0] if others else None
+        enable_gpu_solver(context, obj, collider)
+        if collider is not None:
+            obj.swf_gpu.ui_collision = True
+        self.report({'INFO'}, "GPU solver active. Play from frame 1.")
         return {'FINISHED'}
 
 
@@ -976,7 +986,7 @@ class ARN_OT_bake_web(Operator):
     reopened files all replay it without the solver running.
 
     The live solver only exists while frame-change handlers run on the main
-    thread with a GPU context — true in the viewport and nowhere else. This
+    thread with a GPU context (true in the viewport and nowhere else). This
     plays the scene frame range once here, stores the result, and switches
     the apply modifier over to pure Geometry Nodes playback of it"""
     bl_idname = "arachne.bake_web"
@@ -988,7 +998,7 @@ class ARN_OT_bake_web(Operator):
         obj = context.object
         return (obj is not None and obj.type == 'MESH'
                 and getattr(obj, "swf_gpu", None) is not None
-                and obj.swf_gpu.enabled)
+                and (obj.swf_gpu.enabled or bake_cache(obj) is not None))
 
     def execute(self, context):
         global _BAKING
@@ -1013,6 +1023,13 @@ class ARN_OT_bake_web(Operator):
         breakf = np.full(m, BAKE_NEVER, np.float32)
 
         restore = scene.frame_current
+        # If re-baking an already-baked web, switch back to the live solver
+        # temporarily so frame_set steps fresh physics across the new range.
+        if not obj.swf_gpu.enabled and bake_cache(obj) is not None:
+            mod_live = apply_modifier(obj)
+            if mod_live is not None:
+                mod_live.node_group = _ensure_apply_group()
+            obj.swf_gpu.enabled = True
         _drop_state(obj.name)          # bake from a clean bind, not mid-run
         wm = context.window_manager
         wm.progress_begin(0, frames)
@@ -1027,7 +1044,7 @@ class ARN_OT_bake_web(Operator):
                 entry = _CACHE.get(obj.name, {}).get(f)
                 if entry is None:
                     self.report({'ERROR'},
-                                "Solver produced nothing at frame %d — %s"
+                                "Solver produced nothing at frame %d: %s"
                                 % (f, backend_reason() or "see the console"))
                     return {'CANCELLED'}
                 pos, brk, tens = entry
@@ -1151,7 +1168,7 @@ class ARN_OT_free_web_bake(Operator):
         _drop_state(obj.name)
         me.update_tag()
         self.report({'INFO'},
-                    "Bake freed, solver live again — play from frame %d."
+                    "Bake freed, solver live again. Play from frame %d."
                     % context.scene.frame_start)
         return {'FINISHED'}
 
