@@ -4,7 +4,7 @@ Procedural spider webs for Blender, with a native GPU tearing solver. Generate a
 web, simulate it with silk-like physics on your GPU, render it as micron-scale
 strands all from one panel. No dependencies.
 
-Minimum Blender 5.2 LTS. Full illustrated documentation: [docs/index.html](docs/index.html).
+Minimum Blender 5.2 LTS. Full illustrated documentation: [docs/index.html](docs/index.html) | Packed `.blend` demo scenes: [demos/](demos/).
 
 ![Chaotic Cobweb backlit timber rafters](docs/images/photo_attic_backlight.png)
 

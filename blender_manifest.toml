@@ -25,6 +25,7 @@ paths_exclude_pattern = [
   "/PRODUCT.md",
   "/images/",
   "/docs/",
+  "/demos/",
   "/test_shot.py",
   "/test_cobweb.py",
   "/test_photoreal.py",
